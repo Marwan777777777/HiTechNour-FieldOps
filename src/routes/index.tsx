@@ -10,6 +10,7 @@ function Home() {
   if (isPending || !user) return <LoginScreen />;
   return (
     <FieldApp
+      key={user.id}
       email={user.primaryEmail ?? undefined}
       displayName={user.displayName ?? undefined}
     />

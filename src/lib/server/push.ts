@@ -39,21 +39,26 @@ export const savePushSubscription = createServerFn({ method: "POST" })
       throw new Error("Invalid subscription.");
     }
     const sql = await getSql();
-    await sql`
+    const saved = await sql`
       insert into push_subscriptions (user_id, endpoint, p256dh, auth)
       values (${context.userId}, ${endpoint}, ${p256dh}, ${auth})
       on conflict (endpoint) do update set
-        user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`;
+        user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth
+      where push_subscriptions.user_id = excluded.user_id
+         or (push_subscriptions.p256dh = excluded.p256dh and push_subscriptions.auth = excluded.auth)
+      returning id`;
+    if (!saved.length) throw new Error("Invalid subscription.");
     return { ok: true };
   });
 
-export async function sendWebPush(userIds: string[], title: string, body: string) {
+export async function sendWebPush(tenantId: number, userIds: string[], title: string, body: string) {
   if (!userIds.length) return;
   const sql = await getSql();
-  const subs = await sql<{ id: number; endpoint: string; p256dh: string; auth: string; user_id: string }>`
-    select id, endpoint, p256dh, auth, user_id from push_subscriptions`;
-  const wanted = new Set(userIds);
-  const mine = subs.filter((s) => wanted.has(s.user_id));
+  const mine = await sql<{ id: number; endpoint: string; p256dh: string; auth: string; user_id: string }>`
+    select s.id, s.endpoint, s.p256dh, s.auth, s.user_id from push_subscriptions s
+    join profiles p on p.user_id = s.user_id join organizations o on o.id = p.tenant_id
+    where p.tenant_id = ${tenantId} and p.active and o.status in ('active','trial')
+      and s.user_id = any(${userIds}::text[])`;
   if (!mine.length) return;
   const keys = await loadVapid();
   const webpush = await import("web-push");
@@ -69,7 +74,7 @@ export async function sendWebPush(userIds: string[], title: string, body: string
     } catch (err: unknown) {
       const status = (err as { statusCode?: number }).statusCode;
       if (status === 404 || status === 410) {
-        await sql`delete from push_subscriptions where id = ${sub.id}`;
+        await sql`delete from push_subscriptions where id = ${sub.id} and user_id = ${sub.user_id}`;
       }
     }
   }

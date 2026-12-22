@@ -1,11 +1,15 @@
+import type { Attempt, Receipt } from "../offline-queue.ts";
+import type { CheckinPayload } from "./checkin-engine.ts";
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware, sessionMiddleware } from "../auth/middleware.ts";
-import { getSql, toSql, type Sql } from "../db.ts";
+import { getSql, dbSource, withTransaction } from "../db.ts";
 import { cairoDate, PAYROLL_CAP_HOURS } from "../geo.ts";
 import { FieldError, processCheckin } from "./checkin-engine.ts";
 import { getDailyHours, getMonthlyAttendance } from "./attendance.ts";
+import { requireActor } from "./tenant.ts";
+import { bootstrapLocalAdmin, requireSite } from "./access.ts";
 import { notifyAndPush } from "./notify.ts";
 import { loadTodayPunches } from "./today-punches.ts";
 import type { AssignmentRow, AttendanceRequestRow, Profile, Site, TimelineEvent } from "./types.ts";
@@ -32,7 +36,9 @@ export {
 
 async function profileOf(userId: string) {
   const sql = await getSql();
-  const rows = await sql<Profile>`select * from profiles where user_id = ${userId}`;
+  const rows = await sql<Profile>`select user_id, email, username, full_name, phone, title, role, locale,
+      device_id, pending_device_id, device_approved, device_bound_at, token_version, active, tenant_id
+      from profiles where user_id = ${userId}`;
   return rows[0] ?? null;
 }
 
@@ -49,30 +55,16 @@ export const bootstrap = createServerFn({ method: "POST" })
     const existing = await profileOf(context.userId);
 
     if (!existing) {
-      // Accounts are only ever created by an admin (createWorker), which inserts
-      // the profile up front. So a valid session with NO profile means the
-      // account was removed — never re-create it. The one exception is the very
-      // first account on an empty system, which becomes the admin.
-      const countRows = await sql<{ c: number }>`select count(*)::int as c from profiles`;
-      if ((countRows[0]?.c ?? 0) > 0) {
-        // Remove the orphaned auth user too (cascades its sessions/accounts).
-        await sql`delete from "user" where id = ${context.userId}`;
-        throw new Error("ACCOUNT_REMOVED");
-      }
-      const name = (data.name || data.email || "Admin").slice(0, 80);
-      const username = (data.email ?? name).split("@")[0].slice(0, 40);
-      await sql`insert into profiles (
-          user_id, email, username, full_name, role, device_id, pending_device_id,
-          device_approved, active
-        ) values (
-          ${context.userId}, ${data.email ?? null}, ${username}, ${name}, ${"admin"},
-          ${data.deviceId ?? null}, ${null}, ${true}, ${true}
-        )
-        on conflict (user_id) do nothing`;
+      // A real database requires explicit operator provisioning. A login
+      // alone cannot claim an organization, even when its roster is empty.
+      if (dbSource !== "pglite") throw new Error("ACCOUNT_REMOVED");
+      await withTransaction((tx) => bootstrapLocalAdmin(tx, context.userId, data));
     } else if (!existing.active) {
       // Deactivated by an admin: stays deactivated. Only an admin can re-activate.
       throw new Error("ACCOUNT_DEACTIVATED");
-    } else if (existing.role === "admin") {
+    }
+    await requireActor(sql, context.userId);
+    if (existing?.role === "admin") {
       // Admin accounts are exempt from employee device-binding gates
       await sql`
         update profiles
@@ -94,7 +86,7 @@ async function loadHome(userId: string) {
     sql<Site>`select s.id, s.name, s.address, s.lat, s.lng, s.radius_meters, s.active,
              s.group_id, g.name as group_name
       from sites s
-      left join site_groups g on g.id = s.group_id
+      left join site_groups g on g.id = s.group_id and g.tenant_id = s.tenant_id
       where s.active = true and s.tenant_id = ${me.tenant_id}
       order by g.name nulls last, s.name`,
     sql<AssignmentRow>`
@@ -102,17 +94,17 @@ async function loadHome(userId: string) {
              coalesce(a.status, 'published') as status,
              a.start_date::text as start_date, a.end_date::text as end_date
       from assignments a join sites s on s.id = a.site_id
-      where a.user_id = ${userId} and a.start_date <= ${today}::date and a.end_date >= ${today}::date
+      where a.tenant_id = ${me.tenant_id} and a.user_id = ${userId} and a.start_date <= ${today}::date and a.end_date >= ${today}::date
         and coalesce(a.status, 'published') = 'published'
       order by a.start_date limit 20`,
-    sql<{ type: string; site_id: number }>`select type, site_id from checkins where user_id = ${userId} and is_reversed = false
+    sql<{ type: string; site_id: number }>`select type, site_id from checkins where tenant_id = ${me.tenant_id} and user_id = ${userId} and is_reversed = false
       order by actual_time desc, id desc limit 1`,
     sql<TimelineEvent>`
       select c.id, c.type, c.distance_meters, c.status, c.flagged, c.flag_reason,
              c.created_at::text as created_at, c.actual_time::text as actual_time, s.name as site_name, c.site_id,
              c.source, c.is_manual, c.reason
       from checkins c join sites s on s.id = c.site_id
-      where c.user_id = ${userId}
+      where c.tenant_id = ${me.tenant_id} and c.user_id = ${userId}
         and c.is_reversed = false
         and (c.actual_time at time zone 'Africa/Cairo')::date = ${today}::date
       order by c.actual_time desc limit 30`,
@@ -125,7 +117,7 @@ async function loadHome(userId: string) {
              r.reason, r.device_id, r.status, r.request_kind, r.created_at::text as created_at
       from attendance_requests r
       join sites s on s.id = r.site_id
-      where r.user_id = ${userId}
+      where r.tenant_id = ${me.tenant_id} and r.user_id = ${userId}
         and r.status = 'pending'
         and r.request_kind = 'review_request'
         and (r.attempted_at at time zone 'Africa/Cairo')::date = ${today}::date
@@ -133,7 +125,7 @@ async function loadHome(userId: string) {
     sql<{ type: string; actual_time: string }>`
       select r.type, r.attempted_at::text as actual_time
       from attendance_requests r
-      where r.user_id = ${userId}
+      where r.tenant_id = ${me.tenant_id} and r.user_id = ${userId}
         and r.request_kind = 'rejected_punch'
         and r.status = 'rejected'
         and r.type = 'check_out'
@@ -210,42 +202,69 @@ export const refreshHome = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => loadHome(context.userId));
 
+async function recordPunch(userId: string, data: CheckinPayload) {
+  try {
+    return await processCheckin(userId, data);
+  } catch (err) {
+    if (err instanceof FieldError && err.code === "OUTSIDE_RADIUS") {
+      try {
+        const sql = await getSql();
+        await executeLogRejectedPunch(sql, userId, data);
+      } catch (logErr) {
+        if (logErr instanceof Error && logErr.message.startsWith("EVENT_ID_CONFLICT")) {
+          throw new FieldError("EVENT_ID_CONFLICT", "Event conflict");
+        }
+        // ignore non-critical logging failure
+      }
+    }
+    throw err;
+  }
+}
+
 export const checkInOut = createServerFn({ method: "POST" })
-  .validator(
-    (d: {
-      siteId: number;
-      lat: number;
-      lng: number;
-      accuracy?: number;
-      altitude?: number | null;
-      speed?: number | null;
-      mock?: boolean;
-      deviceId: string;
-      devicePublicKey?: string;
-      deviceSignature?: string;
-      webauthnId?: string;
-      type: "check_in" | "check_out";
-      clientEventId: string;
-      gpsFixAt?: string | null;
-    }) => d,
-  )
+  .validator((d: CheckinPayload) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     try {
-      return await processCheckin(context.userId, data);
+      return await recordPunch(context.userId, data);
     } catch (err) {
-      if (err instanceof FieldError && err.code === "OUTSIDE_RADIUS") {
-        try {
-          const sql = await getSql();
-          await executeLogRejectedPunch(sql, context.userId, data);
-        } catch (logErr) {
-          if (logErr instanceof FieldError && logErr.code === "EVENT_ID_CONFLICT") {
-            throw logErr;
-          }
-          // ignore non-critical logging failure
-        }
-      }
       fail(err);
+    }
+  });
+
+// Only a server receipt for this owner and event can settle the local attempt.
+// The browser's save time is never used as attendance or payroll time.
+export const syncAttendance = createServerFn({ method: "POST" })
+  .validator((d: Attempt) => d)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }): Promise<Receipt> => {
+    const { clientEventId } = data.payload;
+    if (context.userId !== data.userId || context.tenantId !== data.tenantId) {
+      return { clientEventId, outcome: "retry", code: "SESSION" };
+    }
+    try {
+      if (data.kind === "review") {
+        const sql = await getSql();
+        await requireSite(sql, context.tenantId, data.payload.siteId);
+        const review = await executeSubmitAttendanceRequest(sql, context.userId, {
+          ...data.payload, attemptedAt: undefined,
+        });
+        return review.status === "rejected"
+          ? { clientEventId, outcome: "rejected", code: "REVIEW_REJECTED" }
+          : { clientEventId, outcome: "accepted", code: review.status };
+      }
+      if (data.kind !== "punch") throw new FieldError("BAD_REQUEST", "Unknown action");
+      const result = await recordPunch(context.userId, data.payload);
+      return { clientEventId, outcome: "accepted", flag: result.flag_reason };
+    } catch (err) {
+      const code = err instanceof FieldError ? err.code :
+        err instanceof Error && err.message.startsWith("EVENT_ID_CONFLICT") ? "EVENT_ID_CONFLICT" :
+        err instanceof Error && err.message === "SITE_NOT_FOUND" ? "SITE_NOT_FOUND" : null;
+      if (!code) throw err;
+      if (code === "NO_PROFILE" || code === "ACCOUNT_PENDING") {
+        return { clientEventId, outcome: "retry", code: "SESSION" };
+      }
+      return { clientEventId, outcome: code === "RATE_LIMITED" ? "retry" : "rejected", code };
     }
   });
 
@@ -270,6 +289,7 @@ export const submitAttendanceRequest = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     const sql = await getSql();
+    await requireSite(sql, context.tenantId, data.siteId);
     return executeSubmitAttendanceRequest(sql, context.userId, data);
   });
 
@@ -286,12 +306,12 @@ export const loadHistory = createServerFn({ method: "GET" })
                c.created_at::text as created_at, c.actual_time::text as actual_time, s.name as site_name, c.site_id,
                c.source, c.is_manual, c.is_reversed, c.reason
         from checkins c join sites s on s.id = c.site_id
-        where c.user_id = ${context.userId}
+        where c.tenant_id = ${context.tenantId} and c.user_id = ${context.userId}
         order by c.actual_time desc
         limit ${pageSize} offset ${page * pageSize}`,
-      sql<{ c: number }>`select count(*)::int as c from checkins where user_id = ${context.userId}`,
-      getMonthlyAttendance(sql, context.userId, data.month),
-      getDailyHours(sql, context.userId, data.month),
+      sql<{ c: number }>`select count(*)::int as c from checkins where tenant_id = ${context.tenantId} and user_id = ${context.userId}`,
+      getMonthlyAttendance(sql, context.userId, context.tenantId, data.month),
+      getDailyHours(sql, context.userId, context.tenantId, data.month),
     ]);
     return { rows, total: count[0]?.c ?? 0, page, pageSize, monthly, hours };
   });
@@ -306,7 +326,7 @@ export const loadAssignments = createServerFn({ method: "GET" })
              coalesce(a.status, 'published') as status,
              a.start_date::text as start_date, a.end_date::text as end_date
       from assignments a join sites s on s.id = a.site_id
-      where a.user_id = ${context.userId} and a.end_date >= ${today}::date
+      where a.tenant_id = ${context.tenantId} and a.user_id = ${context.userId} and a.end_date >= ${today}::date
         and coalesce(a.status, 'published') = 'published'
       order by a.start_date`;
     const teammates = await sql<{ full_name: string; site_name: string; title: string | null; phone: string | null; task: string | null }>`
@@ -319,7 +339,7 @@ export const loadAssignments = createServerFn({ method: "GET" })
        and coalesce(mine.status, 'published') = 'published'
       join profiles p on p.user_id = a.user_id
       join sites s on s.id = a.site_id
-      where a.user_id <> ${context.userId}
+      where a.tenant_id = ${context.tenantId} and mine.tenant_id = a.tenant_id and p.tenant_id = a.tenant_id and a.user_id <> ${context.userId}
         and coalesce(a.status, 'published') = 'published'
         and mine.start_date <= ${today}::date and mine.end_date >= ${today}::date
       order by p.full_name`;
@@ -345,7 +365,7 @@ export const loadReports = createServerFn({ method: "GET" })
       select r.id, r.title, r.body, r.status, r.kind, r.category, r.priority, r.photo_data,
              s.name as site_name, r.created_at::text as created_at
       from reports r left join sites s on s.id = r.site_id
-      where r.user_id = ${context.userId}
+      where r.tenant_id = ${context.tenantId} and r.user_id = ${context.userId}
       order by r.created_at desc limit 50`;
     return { rows };
   });
@@ -395,7 +415,7 @@ export const submitReport = createServerFn({ method: "POST" })
     const who = me.full_name;
     const heading = kind === "site_issue" ? "Site issue" : "New field report";
     await notifyAndPush(
-      sql,
+      sql, context.tenantId,
       admins.map((a) => a.user_id),
       heading,
       `${who}: ${title}`,
@@ -559,6 +579,6 @@ export const loadTeamPunches = createServerFn({ method: "GET" })
     if (!me.active && me.role !== "admin") throw new Error("ACCOUNT_PENDING");
     const sql = await getSql();
     const today = cairoDate();
-    const rows = await loadTodayPunches(sql, today);
+    const rows = await loadTodayPunches(sql, today, context.tenantId);
     return { rows, today };
   });

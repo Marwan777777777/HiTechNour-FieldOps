@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { adminTenant, lockAdminTarget, requireMember, requireSite } from "./access.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, withTransaction, type Sql } from "@/lib/db";
@@ -14,7 +14,7 @@ export const adminOverview = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     await requireAdmin(context.userId);
     const sql = await getSql();
-    const roster = await overviewRoster(sql);
+    const roster = await overviewRoster(sql, context.tenantId);
 
     const today = roster.today;
     const [onSite, todayPunchesRaw, flagged, pending, openReports, pendingLeave, pendingRequests, rejectedPunches, pendingDevices] = await Promise.all([
@@ -39,20 +39,20 @@ export const adminOverview = createServerFn({ method: "GET" })
           limit 1
         ) c on true
         join sites s on s.id = c.site_id
-        where c.type = 'check_in'
+        where p.tenant_id = ${context.tenantId} and c.type = 'check_in'
         order by c.actual_time desc`,
-      loadTodayPunches(sql, today),
+      loadTodayPunches(sql, today, context.tenantId),
       sql<{ c: number }>`
         select count(*)::int as c from checkins
-        where flagged = true and reviewed = false
+        where tenant_id = ${context.tenantId} and flagged = true and reviewed = false
           and coalesce(flag_reason, '') not in ('off_hours', 'low_accuracy')`,
       sql<{ c: number }>`select count(*)::int as c from profiles
-        where role = 'employee' and active = false`,
-      sql<{ c: number }>`select count(*)::int as c from reports where status = 'submitted'`,
-      sql<{ c: number }>`select count(*)::int as c from leave_requests where status = 'pending'`,
-      sql<{ c: number }>`select count(*)::int as c from attendance_requests where status = 'pending' and coalesce(request_kind, 'review_request') = 'review_request'`,
-      sql<{ c: number }>`select count(*)::int as c from attendance_requests where status = 'pending' and coalesce(request_kind, 'review_request') = 'rejected_punch'`,
-      sql<{ c: number }>`select count(*)::int as c from profiles where role = 'employee' and (pending_device_id is not null or device_approved = false or active = false)`,
+        where tenant_id = ${context.tenantId} and role = 'employee' and active = false`,
+      sql<{ c: number }>`select count(*)::int as c from reports where tenant_id = ${context.tenantId} and status = 'submitted'`,
+      sql<{ c: number }>`select count(*)::int as c from leave_requests where tenant_id = ${context.tenantId} and status = 'pending'`,
+      sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'review_request'`,
+      sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'rejected_punch'`,
+      sql<{ c: number }>`select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'employee' and (pending_device_id is not null or device_approved = false or active = false)`,
     ]);
 
     // "On site now" and "Today's punches" used to be two separate panels
@@ -110,7 +110,7 @@ export const listFlagged = createServerFn({ method: "GET" })
       from checkins c
       join profiles p on p.user_id = c.user_id
       join sites s on s.id = c.site_id
-      where c.reviewed = false and c.flagged = true
+      where c.tenant_id = ${context.tenantId} and c.reviewed = false and c.flagged = true
         and coalesce(c.flag_reason, '') not in ('off_hours', 'low_accuracy')
       order by c.created_at desc
       limit 80`;
@@ -124,7 +124,7 @@ export const listFlagged = createServerFn({ method: "GET" })
     }>`
       select user_id, full_name, email, pending_device_id, active, device_approved
       from profiles
-      where role = 'employee' and (active = false or pending_device_id is not null or device_approved = false)
+      where tenant_id = ${context.tenantId} and role = 'employee' and (active = false or pending_device_id is not null or device_approved = false)
       order by created_at desc`;
     return { flagged, pendingPeople };
   });
@@ -135,8 +135,9 @@ export const reviewCheckin = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     const sql = await getSql();
-    await sql`update checkins set reviewed = true, reviewed_by = ${context.userId}, reviewed_at = now()
-      where id = ${data.id}`;
+    const changed = await sql`update checkins set reviewed = true, reviewed_by = ${context.userId}, reviewed_at = now()
+      where tenant_id = ${context.tenantId} and id = ${data.id} returning id`;
+    if (!changed.length) throw new Error("NOT_FOUND");
     await sql`insert into activity_logs (user_id, kind, detail)
       values (${context.userId}, ${"review"}, ${String(data.id)})`;
     return { ok: true };
@@ -167,7 +168,7 @@ export const listWorkers = createServerFn({ method: "GET" })
       select user_id, full_name, email, username, phone, role, active, device_approved, pending_device_id,
              locale, created_at::text as created_at
       from profiles
-      where (${data.includeInactive ?? true} or active = true)
+      where tenant_id = ${context.tenantId} and (${data.includeInactive ?? true} or active = true)
         and (
           ${data.q ?? ""} = ''
           or lower(full_name) like ${q}
@@ -178,7 +179,7 @@ export const listWorkers = createServerFn({ method: "GET" })
       limit ${pageSize} offset ${page * pageSize}`;
     const count = await sql<{ c: number }>`
       select count(*)::int as c from profiles
-      where (${data.includeInactive ?? true} or active = true)
+      where tenant_id = ${context.tenantId} and (${data.includeInactive ?? true} or active = true)
         and (
           ${data.q ?? ""} = ''
           or lower(full_name) like ${q}
@@ -194,12 +195,14 @@ export const workerDetail = createServerFn({ method: "GET" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     const sql = await getSql();
-    const userRows = await sql<Profile>`select * from profiles where user_id = ${data.userId}`;
+    const userRows = await sql<Profile>`select user_id, email, username, full_name, phone, title, role, locale,
+      device_id, pending_device_id, device_approved, device_bound_at, token_version, active, tenant_id
+      from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
     const user = userRows[0];
     if (!user) throw new Error("NOT_FOUND");
     const [monthly, hours, tasks, skills, recent] = await Promise.all([
-      getMonthlyAttendance(sql, data.userId, data.month),
-      getDailyHours(sql, data.userId, data.month),
+      getMonthlyAttendance(sql, data.userId, context.tenantId, data.month),
+      getDailyHours(sql, data.userId, context.tenantId, data.month),
       sql<{
         id: number;
         site_name: string;
@@ -210,7 +213,7 @@ export const workerDetail = createServerFn({ method: "GET" })
         select a.id, s.name as site_name, a.task,
                a.start_date::text as start_date, a.end_date::text as end_date
         from assignments a join sites s on s.id = a.site_id
-        where a.user_id = ${data.userId}
+        where a.tenant_id = ${context.tenantId} and a.user_id = ${data.userId}
         order by a.start_date desc limit 20`,
       sql<{ skill_id: number; name: string; level: number }>`
         select s.id as skill_id, s.name, ws.level
@@ -229,7 +232,7 @@ export const workerDetail = createServerFn({ method: "GET" })
         select c.id, c.type, c.status, c.flagged, c.flag_reason,
                c.created_at::text as created_at, s.name as site_name
         from checkins c join sites s on s.id = c.site_id
-        where c.user_id = ${data.userId}
+        where c.tenant_id = ${context.tenantId} and c.user_id = ${data.userId}
         order by c.created_at desc limit 20`,
     ]);
     return { user, monthly, hours, tasks, skills, recent };
@@ -273,7 +276,7 @@ export const workerAttendanceHistory = createServerFn({ method: "GET" })
              c.is_reversed, c.reversal_reason, c.created_by
       from checkins c
       join sites s on s.id = c.site_id
-      where c.user_id = ${data.userId}
+      where c.tenant_id = ${context.tenantId} and c.user_id = ${data.userId}
         and c.actual_time >= ${data.from}::date
         and c.actual_time < (${data.to}::date + interval '1 day')
       order by c.actual_time asc`;
@@ -294,7 +297,7 @@ export const workerAttendanceHistory = createServerFn({ method: "GET" })
              r.status, r.request_kind, r.reason, r.advisory_state, r.admin_notes, r.created_at::text as created_at
       from attendance_requests r
       join sites s on s.id = r.site_id
-      where r.user_id = ${data.userId}
+      where r.tenant_id = ${context.tenantId} and r.user_id = ${data.userId}
         and r.attempted_at >= ${data.from}::date
         and r.attempted_at < (${data.to}::date + interval '1 day')
       order by r.attempted_at asc`;
@@ -406,7 +409,7 @@ export const workerAttendanceCsv = createServerFn({ method: "GET" })
       from checkins c
       join profiles p on p.user_id = c.user_id
       join sites s on s.id = c.site_id
-      where c.user_id = ${data.userId}
+      where c.tenant_id = ${context.tenantId} and c.user_id = ${data.userId}
         and c.actual_time >= ${data.from}::date
         and c.actual_time < (${data.to}::date + interval '1 day')
       order by c.actual_time asc`;
@@ -438,6 +441,7 @@ export async function executeApproveDevice(
   expectedDeviceId: string,
   adminUserId: string,
 ): Promise<{ ok: true; userId: string }> {
+  const tenantId = await adminTenant(sql, adminUserId);
   // Atomically promote pending device ONLY IF pending_device_id exactly matches expectedDeviceId
   const rows = await sql<{ user_id: string }>`
     update profiles
@@ -449,7 +453,7 @@ export async function executeApproveDevice(
         pending_device_webauthn_id = null,
         device_approved = true,
         device_bound_at = now()
-    where user_id = ${userId}
+    where tenant_id = ${tenantId} and user_id = ${userId}
       and pending_device_id = ${expectedDeviceId}
       and pending_device_id is not null
     returning user_id`;
@@ -457,7 +461,7 @@ export async function executeApproveDevice(
   if (!rows[0]) {
     const existing = await sql<Profile>`
       select user_id, pending_device_id, device_id, device_approved
-      from profiles where user_id = ${userId}`;
+      from profiles where tenant_id = ${tenantId} and user_id = ${userId}`;
     if (!existing[0]) {
       throw new Error("NOT_FOUND");
     }
@@ -471,7 +475,7 @@ export async function executeApproveDevice(
   }
 
   await notifyAndPush(
-    sql,
+    sql, tenantId,
     [userId],
     "Device approved",
     "You can now check in from this phone.",
@@ -497,12 +501,13 @@ export const resetDevice = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     const sql = await getSql();
+    await requireMember(sql, context.tenantId, data.userId);
     await sql`update profiles
       set device_id = null, pending_device_id = null,
           device_public_key = null, pending_device_public_key = null,
           device_webauthn_id = null, pending_device_webauthn_id = null,
           device_approved = false, device_bound_at = null
-      where user_id = ${data.userId}`;
+      where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
     await sql`insert into activity_logs (user_id, kind, detail)
       values (${context.userId}, ${"reset_device"}, ${data.userId})`;
     return { ok: true };
@@ -516,6 +521,7 @@ export const closeOpenShift = createServerFn({ method: "POST" })
     const { randomUUID } = await import("node:crypto");
     const { STALE_SHIFT_HOURS } = await import("@/lib/geo");
     const sql = await getSql();
+    await requireMember(sql, context.tenantId, data.userId);
     const last = await sql<{
       type: string;
       site_id: number;
@@ -525,7 +531,7 @@ export const closeOpenShift = createServerFn({ method: "POST" })
       device_id: string;
     }>`
       select type, site_id, lat, lng, created_at::text as created_at, device_id
-      from checkins where user_id = ${data.userId}
+      from checkins where tenant_id = ${context.tenantId} and user_id = ${data.userId}
       order by created_at desc, id desc limit 1`;
     const row = last[0];
     if (!row || row.type !== "check_in") throw new Error("NOT_CHECKED_IN");
@@ -552,14 +558,16 @@ export const setWorkerActive = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     if (data.userId === context.userId) throw new Error("Cannot deactivate yourself.");
-    const sql = await getSql();
-    await sql`update profiles set active = ${data.active} where user_id = ${data.userId}`;
-    if (!data.active) {
-      await sql`delete from "session" where "userId" = ${data.userId}`;
-    }
-    await sql`insert into activity_logs (user_id, kind, detail)
-      values (${context.userId}, ${data.active ? "activate" : "deactivate"}, ${data.userId})`;
-    return { ok: true };
+    return withTransaction(async (sql) => {
+      await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
+      await sql`update profiles set active = ${data.active} where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      if (!data.active) {
+        await sql`delete from "session" where "userId" = ${data.userId}`;
+      }
+      await sql`insert into activity_logs (user_id, kind, detail)
+        values (${context.userId}, ${data.active ? "activate" : "deactivate"}, ${data.userId})`;
+      return { ok: true };
+    });
   });
 
 export const deleteWorker = createServerFn({ method: "POST" })
@@ -568,40 +576,42 @@ export const deleteWorker = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     if (data.userId === context.userId) throw new Error("Cannot delete yourself.");
-    const sql = await getSql();
-    const target = await sql<{ full_name: string }>`
-      select full_name from profiles where user_id = ${data.userId}`;
-    if (!target[0]) throw new Error("Worker not found.");
-    const checkinCount = await sql<{ c: number }>`
-      select count(*)::int as c from checkins where user_id = ${data.userId}`;
-    const hasHistory = (checkinCount[0]?.c ?? 0) > 0;
-    if (hasHistory && !data.force) {
-      throw new Error(
-        "HAS_ATTENDANCE_HISTORY: This worker has attendance records and cannot be permanently " +
-          "deleted — deactivate instead to preserve payroll history.",
-      );
-    }
-    // checkins is the one table that does NOT cascade from profiles (by
-    // design, so an unrelated delete elsewhere can never silently wipe
-    // payroll data). A force-delete has to erase it explicitly — this is
-    // the one irreversible step, so it only runs when the admin has
-    // confirmed they want the attendance/payroll history gone too, not
-    // just the worker's access removed.
-    if (hasHistory && data.force) {
-      await sql`delete from checkins where user_id = ${data.userId}`;
-    }
-    // worker_skills, assignments, reports, leave_requests, survey_answers,
-    // notifications and push_subscriptions all cascade from profiles/user
-    // via their own FKs.
-    await sql`delete from profiles where user_id = ${data.userId}`;
-    await sql`delete from "user" where id = ${data.userId}`;
-    await sql`insert into activity_logs (user_id, kind, detail)
-      values (
-        ${context.userId},
-        ${hasHistory && data.force ? "force_delete_worker" : "delete_worker"},
-        ${`${target[0].full_name} (${data.userId})`}
-      )`;
-    return { ok: true };
+    return withTransaction(async (sql) => {
+      await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
+      const target = await sql<{ full_name: string }>`
+        select full_name from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      if (!target[0]) throw new Error("Worker not found.");
+      const checkinCount = await sql<{ c: number }>`
+        select count(*)::int as c from checkins where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      const hasHistory = (checkinCount[0]?.c ?? 0) > 0;
+      if (hasHistory && !data.force) {
+        throw new Error(
+          "HAS_ATTENDANCE_HISTORY: This worker has attendance records and cannot be permanently " +
+            "deleted — deactivate instead to preserve payroll history.",
+        );
+      }
+      // checkins is the one table that does NOT cascade from profiles (by
+      // design, so an unrelated delete elsewhere can never silently wipe
+      // payroll data). A force-delete has to erase it explicitly — this is
+      // the one irreversible step, so it only runs when the admin has
+      // confirmed they want the attendance/payroll history gone too, not
+      // just the worker's access removed.
+      if (hasHistory && data.force) {
+        await sql`delete from checkins where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      }
+      // worker_skills, assignments, reports, leave_requests, survey_answers,
+      // notifications and push_subscriptions all cascade from profiles/user
+      // via their own FKs.
+      await sql`delete from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      await sql`delete from "user" where id = ${data.userId}`;
+      await sql`insert into activity_logs (user_id, kind, detail)
+        values (
+          ${context.userId},
+          ${hasHistory && data.force ? "force_delete_worker" : "delete_worker"},
+          ${`${target[0].full_name} (${data.userId})`}
+        )`;
+      return { ok: true };
+    });
   });
 
 export const forceLogout = createServerFn({ method: "POST" })
@@ -609,12 +619,14 @@ export const forceLogout = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
-    const sql = await getSql();
-    await sql`update profiles set token_version = token_version + 1 where user_id = ${data.userId}`;
-    await sql`delete from "session" where "userId" = ${data.userId}`;
-    await sql`insert into activity_logs (user_id, kind, detail)
-      values (${context.userId}, ${"force_logout"}, ${data.userId})`;
-    return { ok: true };
+    return withTransaction(async (sql) => {
+      await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
+      await sql`update profiles set token_version = token_version + 1 where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      await sql`delete from "session" where "userId" = ${data.userId}`;
+      await sql`insert into activity_logs (user_id, kind, detail)
+        values (${context.userId}, ${"force_logout"}, ${data.userId})`;
+      return { ok: true };
+    });
   });
 
 export const listSites = createServerFn({ method: "GET" })
@@ -672,7 +684,7 @@ export const saveSite = createServerFn({ method: "POST" })
         radius_meters = ${radius},
         active = ${data.active ?? true},
         group_id = ${data.group_id ?? null}
-        where id = ${data.id}`;
+        where tenant_id = ${context.tenantId} and id = ${data.id}`;
     } else {
       await sql`insert into sites (name, address, lat, lng, radius_meters, group_id, tenant_id)
         values (${name}, ${data.address ?? null}, ${data.lat}, ${data.lng}, ${radius}, ${data.group_id ?? null}, ${admin.tenant_id})`;
@@ -686,11 +698,11 @@ export const deleteSite = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     const sql = await getSql();
-    const target = await sql<{ name: string }>`select name from sites where id = ${data.id}`;
+    const target = await sql<{ name: string }>`select name from sites where tenant_id = ${context.tenantId} and id = ${data.id}`;
     if (!target[0]) throw new Error("Site not found.");
     const [checkinCount, reportCount] = await Promise.all([
-      sql<{ c: number }>`select count(*)::int as c from checkins where site_id = ${data.id}`,
-      sql<{ c: number }>`select count(*)::int as c from reports where site_id = ${data.id}`,
+      sql<{ c: number }>`select count(*)::int as c from checkins where tenant_id = ${context.tenantId} and site_id = ${data.id}`,
+      sql<{ c: number }>`select count(*)::int as c from reports where tenant_id = ${context.tenantId} and site_id = ${data.id}`,
     ]);
     if ((checkinCount[0]?.c ?? 0) > 0 || (reportCount[0]?.c ?? 0) > 0) {
       throw new Error(
@@ -700,7 +712,7 @@ export const deleteSite = createServerFn({ method: "POST" })
     }
     // No history: safe to hard-delete. assignments and site_skill_requirements
     // cascade from sites via their own FKs.
-    await sql`delete from sites where id = ${data.id}`;
+    await sql`delete from sites where tenant_id = ${context.tenantId} and id = ${data.id}`;
     await sql`insert into activity_logs (user_id, kind, detail)
       values (${context.userId}, ${"delete_site"}, ${`${target[0].name} (#${data.id})`})`;
     return { ok: true };
@@ -715,10 +727,12 @@ export const saveAssignment = createServerFn({ method: "POST" })
     await requireAdmin(context.userId);
     if (!data.startDate || !data.endDate) throw new Error("Dates required.");
     const sql = await getSql();
+    await requireSite(sql, context.tenantId, data.siteId);
+    await requireMember(sql, context.tenantId, data.userId);
     await sql`insert into assignments (user_id, site_id, task, start_date, end_date, assigned_by)
       values (${data.userId}, ${data.siteId}, ${data.task ?? null}, ${data.startDate}::date, ${data.endDate}::date, ${context.userId})`;
     await notifyAndPush(
-      sql,
+      sql, context.tenantId,
       [data.userId],
       "New assignment",
       data.task || "You have a new site assignment.",
@@ -742,7 +756,7 @@ export const listSkills = createServerFn({ method: "GET" })
       select p.user_id, p.full_name, ws.skill_id, ws.level
       from profiles p
       join worker_skills ws on ws.user_id = p.user_id
-      where p.role = 'employee'`;
+      where p.tenant_id = ${context.tenantId} and p.role = 'employee'`;
     const requirements = await sql<{
       site_id: number;
       site_name: string;
@@ -753,7 +767,7 @@ export const listSkills = createServerFn({ method: "GET" })
       select r.site_id, s.name as site_name, r.skill_id, k.name as skill_name, r.workers_needed
       from site_skill_requirements r
       join sites s on s.id = r.site_id
-      join skills k on k.id = r.skill_id`;
+      join skills k on k.id = r.skill_id where s.tenant_id = ${context.tenantId}`;
     return { skills, workers, requirements };
   });
 
@@ -764,6 +778,7 @@ export const setWorkerSkill = createServerFn({ method: "POST" })
     await requireAdmin(context.userId);
     const level = Math.min(5, Math.max(1, data.level));
     const sql = await getSql();
+    await requireMember(sql, context.tenantId, data.userId);
     await sql`
       insert into worker_skills (user_id, skill_id, level)
       values (${data.userId}, ${data.skillId}, ${level})
@@ -794,6 +809,7 @@ export const adminReports = createServerFn({ method: "GET" })
       from reports r
       join profiles p on p.user_id = r.user_id
       left join sites s on s.id = r.site_id
+      where r.tenant_id = ${context.tenantId}
       order by (r.status = 'submitted') desc,
                case r.priority when 'urgent' then 0 when 'high' then 1 when 'normal' then 2 else 3 end,
                r.created_at desc
@@ -808,8 +824,9 @@ export const reviewReport = createServerFn({ method: "POST" })
     await requireAdmin(context.userId);
     const status = data.status ?? "reviewed";
     const sql = await getSql();
-    await sql`update reports set status = ${status}, reviewed_by = ${context.userId}, reviewed_at = now()
-      where id = ${data.id}`;
+    const changed = await sql`update reports set status = ${status}, reviewed_by = ${context.userId}, reviewed_at = now()
+      where tenant_id = ${context.tenantId} and id = ${data.id} returning id`;
+    if (!changed.length) throw new Error("NOT_FOUND");
     return { ok: true };
   });
 
@@ -831,10 +848,11 @@ export const activityLog = createServerFn({ method: "GET" })
     }>`
       select a.id, a.user_id, a.kind, a.detail, a.created_at::text as created_at, p.full_name
       from activity_logs a
-      left join profiles p on p.user_id = a.user_id
+      left join profiles p on p.user_id = a.user_id and p.tenant_id = a.tenant_id
+      where a.tenant_id = ${context.tenantId}
       order by a.created_at desc
       limit ${pageSize} offset ${page * pageSize}`;
-    const count = await sql<{ c: number }>`select count(*)::int as c from activity_logs`;
+    const count = await sql<{ c: number }>`select count(*)::int as c from activity_logs where tenant_id = ${context.tenantId}`;
     return { rows, total: count[0]?.c ?? 0, page, pageSize };
   });
 
@@ -865,7 +883,7 @@ export const exportAttendanceCsv = createServerFn({ method: "GET" })
       from checkins c
       join profiles p on p.user_id = c.user_id
       join sites s on s.id = c.site_id
-      where c.actual_time >= ${data.from}::date and c.actual_time < (${data.to}::date + interval '1 day')
+      where c.tenant_id = ${context.tenantId} and c.actual_time >= ${data.from}::date and c.actual_time < (${data.to}::date + interval '1 day')
       order by c.actual_time`;
     const header = "id,time,worker,email,site,type,geofence_status,source,distance_m,flagged,reversed,reason";
     const lines = rows.map((r) =>
@@ -907,7 +925,7 @@ export const exportPayrollCsv = createServerFn({ method: "GET" })
                false as is_boundary
         from checkins c
         join profiles p on p.user_id = c.user_id
-        where c.is_reversed = false
+        where c.tenant_id = ${context.tenantId} and c.is_reversed = false
           and c.actual_time >= ${data.from}::date
           and c.actual_time < (${data.to}::date + interval '1 day')
         union all
@@ -915,7 +933,7 @@ export const exportPayrollCsv = createServerFn({ method: "GET" })
                true as is_boundary
         from attendance_requests r
         join profiles p on p.user_id = r.user_id
-        where r.request_kind = 'rejected_punch'
+        where r.tenant_id = ${context.tenantId} and r.request_kind = 'rejected_punch'
           and r.status = 'rejected'
           and r.type = 'check_out'
           and r.attempted_at >= ${data.from}::date
@@ -936,7 +954,7 @@ export const exportPayrollCsv = createServerFn({ method: "GET" })
              l.start_date::text as start_date, l.end_date::text as end_date
       from leave_requests l
       join profiles p on p.user_id = l.user_id
-      where l.status = 'approved'
+      where l.tenant_id = ${context.tenantId} and l.status = 'approved'
         and l.start_date <= ${data.to}::date
         and l.end_date >= ${data.from}::date`;
 
@@ -1150,7 +1168,7 @@ export const listSiteGroups = createServerFn({ method: "GET" })
     await requireAdmin(context.userId);
     const sql = await getSql();
     const rows = await sql<{ id: number; name: string; active: boolean }>`
-      select id, name, active from site_groups order by name`;
+      select id, name, active from site_groups where tenant_id = ${context.tenantId} order by name`;
     return { rows };
   });
 
@@ -1202,9 +1220,10 @@ export async function executeCreateManualAttendance(
   }
 
   const run = async (tx: Parameters<Parameters<typeof withTransaction>[0]>[0]) => {
+    const tenantId = await adminTenant(tx, adminUserId);
     // 1. Validate employee and take exclusive lock on worker profile to serialize concurrent manual/GPS punches
     const workerRows = await tx<{ user_id: string; full_name: string; active: boolean }>`
-      select user_id, full_name, active from profiles where user_id = ${data.userId} for update`;
+      select user_id, full_name, active from profiles where tenant_id = ${tenantId} and user_id = ${data.userId} for update`;
     const worker = workerRows[0];
     if (!worker) throw new Error("EMPLOYEE_NOT_FOUND");
     if (!worker.active) throw new Error("EMPLOYEE_INACTIVE: Cannot record attendance for inactive employee.");
@@ -1214,7 +1233,7 @@ export async function executeCreateManualAttendance(
       const existing = await tx<{ id: number; type: string; actual_time: string }>`
         select id, type, actual_time::text as actual_time
         from checkins
-        where user_id = ${data.userId} and client_event_id = ${data.clientEventId}
+        where tenant_id = ${tenantId} and user_id = ${data.userId} and client_event_id = ${data.clientEventId}
         limit 1`;
       if (existing[0]) {
         return { id: existing[0].id, type: existing[0].type, actual_time: existing[0].actual_time, replayed: true };
@@ -1223,7 +1242,7 @@ export async function executeCreateManualAttendance(
 
     // 2. Validate site
     const siteRows = await tx<{ id: number; name: string; lat: number; lng: number; active: boolean }>`
-      select id, name, lat, lng, active from sites where id = ${data.siteId}`;
+      select id, name, lat, lng, active from sites where tenant_id = ${tenantId} and id = ${data.siteId}`;
     const site = siteRows[0];
     if (!site) throw new Error("SITE_NOT_FOUND");
     if (!site.active) throw new Error("SITE_INACTIVE: Cannot record attendance for inactive site.");
@@ -1231,7 +1250,7 @@ export async function executeCreateManualAttendance(
     // 3. Prevent duplicate active timestamps within 60 seconds of the same punch type
     const dup = await tx<{ id: number }>`
       select id from checkins
-      where user_id = ${data.userId}
+      where tenant_id = ${tenantId} and user_id = ${data.userId}
         and is_reversed = false
         and type = ${data.type}
         and abs(extract(epoch from (actual_time - ${at.toISOString()}::timestamptz))) < 60
@@ -1243,7 +1262,7 @@ export async function executeCreateManualAttendance(
     // 4. Validate sequence around the historical timestamp
     const prevRows = await tx<{ id: number; type: string; actual_time: string }>`
       select id, type, actual_time::text as actual_time from checkins
-      where user_id = ${data.userId}
+      where tenant_id = ${tenantId} and user_id = ${data.userId}
         and is_reversed = false
         and actual_time <= ${at.toISOString()}::timestamptz
       order by actual_time desc, id desc
@@ -1252,7 +1271,7 @@ export async function executeCreateManualAttendance(
 
     const nextRows = await tx<{ id: number; type: string; actual_time: string }>`
       select id, type, actual_time::text as actual_time from checkins
-      where user_id = ${data.userId}
+      where tenant_id = ${tenantId} and user_id = ${data.userId}
         and is_reversed = false
         and actual_time >= ${at.toISOString()}::timestamptz
       order by actual_time asc, id asc
@@ -1290,7 +1309,7 @@ export async function executeCreateManualAttendance(
     }
 
     // 5. Insert manual checkin record
-    const clientEventId = data.clientEventId ?? randomUUID();
+    const clientEventId = data.clientEventId ?? globalThis.crypto.randomUUID();
     const inserted = await tx<{ id: number; type: string; actual_time: string }>`
       insert into checkins (
         user_id, site_id, type, client_event_id, lat, lng, distance_meters, status,
@@ -1347,8 +1366,7 @@ export const createManualAttendance = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
-    const sql = await getSql();
-    return executeCreateManualAttendance(sql, context.userId, data);
+    return withTransaction((sql) => executeCreateManualAttendance(sql, context.userId, data));
   });
 
 export async function executeReverseManualAttendance(
@@ -1362,6 +1380,7 @@ export async function executeReverseManualAttendance(
   }
 
   const run = async (tx: Parameters<Parameters<typeof withTransaction>[0]>[0]) => {
+    const tenantId = await adminTenant(tx, adminUserId);
     const rows = await tx<{
       id: number;
       user_id: string;
@@ -1372,13 +1391,13 @@ export async function executeReverseManualAttendance(
       source: string;
     }>`
       select id, user_id, site_id, type, actual_time::text as actual_time, is_reversed, source
-      from checkins where id = ${data.checkinId} for update`;
+      from checkins where tenant_id = ${tenantId} and id = ${data.checkinId} for update`;
     const punch = rows[0];
     if (!punch) throw new Error("PUNCH_NOT_FOUND");
     if (punch.is_reversed) throw new Error("ALREADY_REVERSED: This attendance record has already been reversed.");
 
     // Lock profile to serialize with concurrent operations
-    await tx`select user_id from profiles where user_id = ${punch.user_id} for update`;
+    await tx`select user_id from profiles where tenant_id = ${tenantId} and user_id = ${punch.user_id} for update`;
 
     await tx`
       update checkins
@@ -1386,7 +1405,7 @@ export async function executeReverseManualAttendance(
           reversal_reason = ${reason},
           reversed_by = ${adminUserId},
           reversed_at = now()
-      where id = ${data.checkinId}`;
+      where tenant_id = ${tenantId} and id = ${data.checkinId}`;
 
     await tx`
       insert into manual_attendance_audit (
@@ -1419,8 +1438,7 @@ export const reverseManualAttendance = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
-    const sql = await getSql();
-    return executeReverseManualAttendance(sql, context.userId, data);
+    return withTransaction((sql) => executeReverseManualAttendance(sql, context.userId, data));
   });
 
 export const listAttendanceRequests = createServerFn({ method: "GET" })
@@ -1464,7 +1482,7 @@ export const listAttendanceRequests = createServerFn({ method: "GET" })
       from attendance_requests r
       join profiles p on p.user_id = r.user_id
       join sites s on s.id = r.site_id
-      where r.status = ${status}
+      where r.tenant_id = ${context.tenantId} and r.status = ${status}
         and (${requestKind === "all"} or coalesce(r.request_kind, 'review_request') = ${requestKind})
       order by r.created_at desc
       limit 100`;
@@ -1479,6 +1497,7 @@ export async function executeReviewAttendanceRequest(
   const notes = (data.adminNotes ?? "").trim();
 
   const run = async (tx: Parameters<Parameters<typeof withTransaction>[0]>[0]) => {
+    const tenantId = await adminTenant(tx, adminUserId);
     const rows = await tx<{
       id: number;
       user_id: string;
@@ -1506,7 +1525,7 @@ export async function executeReviewAttendanceRequest(
       from attendance_requests r
       join sites s on s.id = r.site_id
       join profiles p on p.user_id = r.user_id
-      where r.id = ${data.requestId}
+      where r.tenant_id = ${tenantId} and r.id = ${data.requestId}
       for update`;
     const req = rows[0];
     if (!req) throw new Error("REQUEST_NOT_FOUND");
@@ -1522,7 +1541,7 @@ export async function executeReviewAttendanceRequest(
             reviewed_by = ${adminUserId},
             reviewed_at = now(),
             admin_notes = ${notes || null}
-        where id = ${data.requestId}`;
+        where tenant_id = ${tenantId} and id = ${data.requestId}`;
 
       await tx`
         insert into activity_logs (user_id, kind, detail)
@@ -1535,12 +1554,12 @@ export async function executeReviewAttendanceRequest(
     if (!req.user_active) throw new Error("EMPLOYEE_INACTIVE: Cannot approve attendance for inactive employee.");
 
     // Lock worker profile to serialize with concurrent operations
-    await tx`select user_id from profiles where user_id = ${req.user_id} for update`;
+    await tx`select user_id from profiles where tenant_id = ${tenantId} and user_id = ${req.user_id} for update`;
 
     // Deterministic client_event_id to prevent duplicate punch creation upon re-approval
     const approvalEventId = `appr-req-${req.id}`;
     const existingPunch = await tx<{ id: number }>`
-      select id from checkins where client_event_id = ${approvalEventId} limit 1`;
+      select id from checkins where tenant_id = ${tenantId} and client_event_id = ${approvalEventId} limit 1`;
     if (existingPunch[0]) {
       throw new Error("ALREADY_APPROVED: A checkin record for this request already exists.");
     }
@@ -1551,7 +1570,7 @@ export async function executeReviewAttendanceRequest(
           reviewed_by = ${adminUserId},
           reviewed_at = now(),
           admin_notes = ${notes || null}
-      where id = ${data.requestId}`;
+      where tenant_id = ${tenantId} and id = ${data.requestId}`;
 
     const approvalReason = `Approved review request #${req.id}: ${req.reason}${notes ? ` [Admin Note: ${notes}]` : ""}`;
 
@@ -1601,6 +1620,5 @@ export const reviewAttendanceRequest = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
-    const sql = await getSql();
-    return executeReviewAttendanceRequest(sql, context.userId, data);
+    return withTransaction((sql) => executeReviewAttendanceRequest(sql, context.userId, data));
   });

@@ -4,7 +4,7 @@ import { haversineMeters } from "../geo.ts";
 import type { Actor } from "./tenant.ts";
 
 export type EvidenceInput = {
-  purpose: "task" | "report" | "expense";
+  purpose: "task" | "report" | "expense" | "site";
   taskId?: number | null;
   reportId?: number | null;
   siteId?: number | null;
@@ -52,7 +52,8 @@ function cleanMeta(meta: EvidenceInput["meta"]): Record<string, string | number 
  * row (`duplicate: true`) instead of creating a second one.
  */
 export async function storeEvidence(sql: Sql, actor: Actor, input: EvidenceInput): Promise<StoredEvidence> {
-  if (!["task", "report", "expense"].includes(input.purpose)) throw new EvidenceError("BAD_PURPOSE");
+  if (!["task", "report", "expense","site"].includes(input.purpose)) throw new EvidenceError("BAD_PURPOSE");
+  if (input.purpose === "site" && !input.siteId) throw new EvidenceError("SITE_REQUIRED");
   const image = decodeImageDataUrl(input.dataUrl);
   if (input.sha256 && input.sha256.toLowerCase() !== image.sha256) throw new EvidenceError("HASH_MISMATCH");
   const capture = normalizeCaptureMeta(input);
@@ -96,7 +97,7 @@ export async function storeEvidence(sql: Sql, actor: Actor, input: EvidenceInput
   if (taskId != null || reportId != null) {
     const dup = await sql<{ id: number; distance_to_site_meters: number | null; received_at: string }>`
       select id, distance_to_site_meters, received_at::text as received_at from evidence_photos
-      where sha256 = ${image.sha256}
+      where tenant_id = ${actor.tenantId} and sha256 = ${image.sha256}
         and ((${taskId}::int is not null and task_id = ${taskId}::int)
           or (${reportId}::int is not null and report_id = ${reportId}::int))
       limit 1`;

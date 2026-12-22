@@ -1,27 +1,25 @@
-import { Calendar, Clock, FileText, Home, Info, MapPin, MapPinOff, Palmtree, Phone, User } from "lucide-react";
+import { Workspace } from "./operations";
+import { compressImage } from "@/lib/compress-image";
+import { Calendar, Clock, Receipt, FileText, Home, Info, MapPin, MapPinOff, Palmtree, Phone, User } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Empty, FlagChip, Kicker, Panel } from "@/components/chrome";
 import { Skeleton } from "@/components/ui/skeleton";
 import { haversineMeters, isInsideGeofence } from "@/lib/geo";
 import { type Locale, type Msg, t } from "@/lib/i18n";
-import { enqueuePunch, flushQueue, queuedCount } from "@/lib/offline-queue";
+import { useAttendanceQueue } from "@/lib/use-attendance-queue";
 import {
-  checkInOut,
   loadAssignments,
   loadHistory,
   loadNotifications,
   loadReports,
   loadTeamPunches,
   markNotificationsRead,
-  refreshHome,
-  submitAttendanceRequest,
   submitReport,
   updateProfile,
   type HomeData,
-  type TimelineEvent,
 } from "@/lib/server/field";
 import type { AttendanceRequestRow } from "@/lib/server/types";
 import { answerSurvey, loadAnnouncements, loadSurveys } from "@/lib/server/comms";
@@ -36,10 +34,10 @@ import { useGpsAcquisition } from "@/lib/use-gps-acquisition";
 import { planPunch } from "@/lib/punch-plan";
 import { PrimaryPunchControl } from "./worker/primary-punch-control";
 import { ShiftSummaryCard } from "./worker/shift-summary-card";
-import { DeviceStatusBanner, NetworkTimeoutAlert } from "./worker/device-status-banner";
+import { DeviceStatusBanner } from "./worker/device-status-banner";
 import { Sheet } from "@/components/ui/sheet";
 
-type Tab = "home" | "history" | "jobs" | "reports" | "me";
+type Tab = "home" | "expenses" | "jobs" | "reports" | "me";
 
 function errorCopy(locale: Locale, msg: string) {
   if (msg === "DEVICE_PENDING") return t(locale, "pendingDevice");
@@ -54,7 +52,9 @@ function errorCopy(locale: Locale, msg: string) {
   if (msg === "GPS_ACCURACY_MISSING") return t(locale, "gpsNoAccuracy");
   if (msg === "TENANT_SUSPENDED") return t(locale, "tenantSuspended");
   if (msg.startsWith("LOCKED_OUT")) return t(locale, "lockedOut");
-  return msg;
+  if (msg === "ON_LEAVE") return t(locale,"onLeaveToday");
+  if (msg === "SITE_NOT_ASSIGNED" || msg === "SITE_NOT_FOUND") return t(locale,"attendanceSite");
+  return t(locale,"attendanceConflict");
 }
 
 function HomeFeed({ locale }: { locale: Locale }) {
@@ -110,6 +110,49 @@ function SurveyList({ locale, compact }: { locale: Locale; compact?: boolean }) 
   );
 }
 
+type AttendanceQueue = ReturnType<typeof useAttendanceQueue>;
+
+function AttendanceStatus({ queue, locale }: { queue: AttendanceQueue; locale: Locale }) {
+  const { item, busy, storageError, refreshFailed } = queue;
+  const receipt = item?.receipt;
+  const rejected = receipt?.outcome === "rejected";
+  const dismissible = rejected && !refreshFailed && !storageError;
+  function message() {
+    if (storageError) return t(locale, "attendanceStorage");
+    if (!item) return null;
+    if (rejected) {
+      return <span className="text-bad">{t(locale, "attendanceRejected")} {errorCopy(locale, receipt.code ?? "")}</span>;
+    }
+    if (receipt?.outcome === "accepted") {
+      return t(locale, item.attempt.kind === "review" && receipt.code !== "approved"
+        ? "reviewRequestSubmitted" : "confirmed");
+    }
+    if (receipt?.code === "SESSION") return t(locale, "attendanceSession");
+    if (receipt?.code === "RATE_LIMITED") return t(locale, "slowDown");
+    return t(locale, "attendancePending");
+  }
+  return (
+    <>
+      {queue.legacy ? <p className="mb-3 text-sm text-warn">{t(locale, "attendanceLegacy")}</p> : null}
+      {storageError || refreshFailed || item ? (
+        <div className="mb-3 grid gap-2 rounded-lg border border-warn/40 bg-surface p-3 text-sm" role="status">
+          {item ? (
+            <strong>
+              {t(locale, item.attempt.payload.type === "check_in" ? "checkIn" : "checkOut")}
+              {" · "}{new Date(item.savedAt).toLocaleString(locale)}
+            </strong>
+          ) : null}
+          {message()}
+          {refreshFailed ? <span>{t(locale, "loadError")}</span> : null}
+          <Button variant="outline" disabled={busy} onClick={dismissible ? queue.dismiss : queue.retry}>
+            {t(locale, dismissible ? "close" : "retry")}
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function WorkerApp({
   home,
   locale,
@@ -121,23 +164,29 @@ export function WorkerApp({
   onHome: (next: HomeData) => void;
   embedded?: boolean;
 }) {
+  const queue = useAttendanceQueue(home, locale, onHome);
   const [tab, setTab] = useState<Tab>("home");
   const tabs: { id: Tab; label: Msg; icon: typeof Home }[] = [
-    { id: "home", label: "home", icon: Home },
-    { id: "history", label: "history", icon: Clock },
-    { id: "jobs", label: "jobs", icon: Calendar },
+    { id: "home", label: "today", icon: Home },
+    { id: "jobs", label: "tasks", icon: Calendar },
     { id: "reports", label: "reports", icon: FileText },
-    { id: "me", label: "profile", icon: User },
+    { id:"expenses",label:"expenses",icon:Receipt },
+    { id: "me", label: "myAccount", icon: User },
   ];
 
   return (
     <div className={`mx-auto flex max-w-lg flex-col ${embedded ? "" : "min-h-dvh"}`}>
       <main className={`flex-1 overflow-auto px-4 pt-4 ${embedded ? "pb-4" : "pb-24"}`}>
-        {tab === "home" ? <HomeTab home={home} locale={locale} onHome={onHome} /> : null}
-        {tab === "history" ? <HistoryTab locale={locale} /> : null}
-        {tab === "jobs" ? <JobsTab locale={locale} /> : null}
-        {tab === "reports" ? <ReportsTab home={home} locale={locale} /> : null}
-        {tab === "me" ? <MeTab home={home} locale={locale} onHome={onHome} /> : null}
+        <AttendanceStatus queue={queue} locale={locale} />
+        {tab==="home"&&<>
+        <div className="ops mb-4"><div className="ops-row"><h1>{locale==="ar"?"مرحبًا،":"Hello,"} {home.me.full_name.split(" ")[0]}</h1>
+        <small>{queue.blocked?(locale==="ar"?"حالة المزامنة قيد المتابعة":"Sync needs attention"):(locale==="ar"?"لا توجد حركات معلقة":"No pending punches")}</small></div>
+        <strong>{home.todayAssign[0]?.site_name}</strong></div>
+        <HomeTab home={home} locale={locale} queue={queue} /></>}
+        {tab!=="me"&&<Workspace key={tab} locale={locale} owner={home.me.user_id} mobile initial={home.todayAssign[0]?.site_id} today={tab==="home"} view={tab==="jobs"?"orders":tab} jump={k=>setTab(k as Tab)}/>}
+        {tab==="jobs"&&<JobsTab locale={locale}/>}
+        {tab==="reports"&&<details><summary className="ops-link">{locale==="ar"?"تقارير ميدانية أخرى":"Other field reports"}</summary><ReportsTab home={home} locale={locale}/></details>}
+        {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale}/></details></>}
       </main>
       <nav className={`${embedded ? "relative" : "fixed inset-x-0 bottom-0 z-20"} border-t border-line bg-bg/95 pb-[env(safe-area-inset-bottom)] backdrop-blur`}>
         <ul className="mx-auto grid max-w-lg grid-cols-5">
@@ -151,11 +200,11 @@ export function WorkerApp({
                   onClick={() => setTab(item.id)}
                   aria-current={active ? "page" : undefined}
                   className={`relative flex min-h-14 w-full flex-col items-center justify-center gap-0.5 text-xs transition-colors ${
-                    active ? "font-semibold text-fg" : "text-faint"
+                    active ? "font-semibold text-accent" : "text-faint"
                   }`}
                 >
                   {active ? (
-                    <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-login-cyan" aria-hidden />
+                    <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-accent" aria-hidden />
                   ) : null}
                   <Icon className="size-5" strokeWidth={active ? 2.25 : 1.75} />
                   {t(locale, item.label)}
@@ -170,15 +219,12 @@ export function WorkerApp({
 }
 
 function HomeTab({
-  home,
-  locale,
-  onHome,
+  home, locale, queue,
 }: {
   home: HomeData;
   locale: Locale;
-  onHome: (next: HomeData) => void;
+  queue: AttendanceQueue;
 }) {
-  const qc = useQueryClient();
   // GPS acquisition (watch lifecycle, refinement, retry) lives in
   // lib/gps-acquisition.ts so it can be tested with a fake GPS + clock.
   const gps = useGpsAcquisition();
@@ -188,7 +234,6 @@ function HomeTab({
   const requestLocation = gps.start;
   const startRefinement = gps.start;
   const [siteId, setSiteId] = useState<number | null>(home.todayAssign[0]?.site_id ?? home.sites[0]?.id ?? null);
-  const [offline, setOffline] = useState(typeof navigator !== "undefined" ? queuedCount() : 0);
   const pickedSite = useRef(false);
   const didAutoExpand = useRef(false);
 
@@ -197,18 +242,6 @@ function HomeTab({
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewReason, setReviewReason] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
-
-  useEffect(() => {
-    const flush = () => {
-      void flushQueue((item) => checkInOut({ data: item })).then((n) => {
-        setOffline(queuedCount());
-        if (n) toast.success(t(locale, "synced"));
-      });
-    };
-    window.addEventListener("online", flush);
-    flush();
-    return () => window.removeEventListener("online", flush);
-  }, [locale]);
 
   const sitesByDistance = useMemo(() => {
     if (!pos) return home.sites;
@@ -262,32 +295,6 @@ function HomeTab({
     if (closest && closest.id !== siteId) setSiteId(closest.id);
   }, [pos, sitesByDistance, siteId]);
 
-  const [unconfirmedNetwork, setUnconfirmedNetwork] = useState(false);
-  const [isCheckingStatus, setIsCheckingStatus] = useState(false);
-  const attemptedTypeRef = useRef<"check_in" | "check_out" | null>(null);
-
-  const handleCheckStatus = async () => {
-    setIsCheckingStatus(true);
-    try {
-      const updated = await refreshHome();
-      const wasCheckingIn = attemptedTypeRef.current === "check_in";
-      const wasCheckingOut = attemptedTypeRef.current === "check_out";
-      if ((wasCheckingIn && updated.isCheckedIn) || (wasCheckingOut && !updated.isCheckedIn)) {
-        setUnconfirmedNetwork(false);
-        attemptedTypeRef.current = null;
-        onHome(updated);
-        qc.setQueryData(["htn-home"], updated);
-        toast.success(t(locale, "confirmed"));
-      } else {
-        toast.error(t(locale, "networkOutcomeAmbiguous"));
-      }
-    } catch {
-      toast.error(t(locale, "loadError"));
-    } finally {
-      setIsCheckingStatus(false);
-    }
-  };
-
   const site = sitesByDistance.find((s) => s.id === siteId) ?? sitesByDistance[0];
   const dist = pos && site ? haversineMeters(pos.lat, pos.lng, site.lat, site.lng) : null;
 
@@ -316,6 +323,8 @@ function HomeTab({
   });
 
   const punch = useMutation({
+    networkMode: "always",
+    retry: false,
     mutationFn: async () => {
       if (!site || !pos) throw new Error(t(locale, "waitingLocation"));
       const here = isInsideGeofence(
@@ -328,7 +337,6 @@ function HomeTab({
       if (!here && plan.mode !== "direct") throw new Error(t(locale, "mustBeInside"));
       const eventId = clientEventId();
       const deviceId = await getDeviceId();
-      attemptedTypeRef.current = home.isCheckedIn ? "check_out" : "check_in";
       const proof = await signDeviceProof(
         punchMessage({
           deviceId,
@@ -355,56 +363,12 @@ function HomeTab({
         type: (home.isCheckedIn ? "check_out" : "check_in") as "check_in" | "check_out",
         clientEventId: eventId,
       };
-      try {
-        setUnconfirmedNetwork(false);
-        return await checkInOut({ data: payload });
-      } catch (err) {
-        if (typeof navigator !== "undefined" && !navigator.onLine) {
-          enqueuePunch(payload);
-          setOffline(queuedCount());
-          throw new Error("OFFLINE");
-        }
-        // If error message indicates connection drop or timeout, flag unconfirmed state
-        const errStr = err instanceof Error ? err.message : String(err);
-        if (errStr.includes("fetch") || errStr.includes("network") || errStr.includes("Failed to fetch") || errStr.includes("timeout")) {
-          setUnconfirmedNetwork(true);
-        }
-        throw err;
-      }
+      await queue.save({kind:"punch",payload});
     },
-    onSuccess: (result) => {
-      setUnconfirmedNetwork(false);
-      attemptedTypeRef.current = null;
-      // Let the closest site be auto-picked again for the next punch, since
-      // the worker may now be somewhere else (check-out can be at any site).
+    onSuccess: () => {
       pickedSite.current = false;
-      const event: TimelineEvent = {
-        id: result.id,
-        type: result.type as TimelineEvent["type"],
-        distance_meters: result.distance_meters,
-        status: result.status as TimelineEvent["status"],
-        flagged: result.flagged,
-        flag_reason: result.flag_reason,
-        created_at: result.created_at,
-        site_name: result.site_name,
-        site_id: result.site_id,
-      };
-      const next: HomeData = {
-        ...home,
-        isCheckedIn: result.isCheckedIn,
-        timeline: result.replayed ? home.timeline : [event, ...home.timeline],
-      };
-      onHome(next);
-      qc.setQueryData(["htn-home"], next);
-      void qc.invalidateQueries({ queryKey: ["htn-team-punches"] });
-      toast.success(t(locale, "confirmed"));
-      if (result.flag_reason) toast.message(result.flag_reason);
     },
-    onError: (err) => {
-      const msg = err instanceof Error ? err.message : "Failed";
-      if (msg === "OFFLINE") toast.message(t(locale, "offlineQueue"));
-      else toast.error(errorCopy(locale, msg));
-    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : t(locale,"attendanceNotSaved")),
   });
 
   const assignment = home.todayAssign[0];
@@ -423,7 +387,7 @@ function HomeTab({
       : gpsAdvisory.state;
 
   const handleReviewSubmit = async (autoReason?: string) => {
-    if (!site) return;
+    if (!site || queue.blocked || submittingReview || punch.isPending) return;
     const reason = autoReason ?? reviewReason.trim();
     if (reason.length < 5) {
       toast.error(t(locale, "reviewReasonRequired"));
@@ -434,8 +398,8 @@ function HomeTab({
       const eventId = clientEventId();
       const deviceId = await getDeviceId();
       const proof = await signDeviceProof(`review:${deviceId}:${eventId}:${site.id}`);
-      await submitAttendanceRequest({
-        data: {
+      await queue.save({
+        kind:"review", payload: {
           siteId: site.id,
           type: plan.type,
           lat: pos?.lat ?? null,
@@ -451,14 +415,10 @@ function HomeTab({
           gpsFixAt: pos?.gpsFixAt ?? null,
         },
       });
-      toast.success(t(locale, "reviewRequestSubmitted"));
       setReviewReason("");
       setReviewOpen(false);
-      const updated = await refreshHome();
-      onHome(updated);
-      qc.setQueryData(["htn-home"], updated);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to submit review request");
+      toast.error(err instanceof Error ? err.message : t(locale,"attendanceNotSaved"));
     } finally {
       setSubmittingReview(false);
     }
@@ -469,22 +429,6 @@ function HomeTab({
       {/* Device approval warning banner */}
       {!deviceApproved ? (
         <DeviceStatusBanner locale={locale} deviceId={home.me.device_id ?? home.me.pending_device_id} />
-      ) : null}
-
-      {/* Network timeout / unconfirmed alert */}
-      {unconfirmedNetwork ? (
-        <NetworkTimeoutAlert
-          locale={locale}
-          isChecking={isCheckingStatus}
-          onCheckStatus={handleCheckStatus}
-        />
-      ) : null}
-
-      {/* Offline Queue Badge */}
-      {offline > 0 ? (
-        <p className="rounded-lg border border-warn/40 bg-surface px-3 py-2 text-xs text-warn">
-          {t(locale, "offlineQueue")} · {offline}
-        </p>
       ) : null}
 
       {/* Pending Attendance Review Requests Banner */}
@@ -585,7 +529,7 @@ function HomeTab({
           plan.mode === "blocked" ||
           plan.mode === "waiting" ||
           !deviceApproved ||
-          unconfirmedNetwork ||
+          queue.blocked ||
           isRefining
         }
         onPunch={() => {
@@ -793,7 +737,7 @@ function HomeTab({
               type="button"
               className="flex-1 text-xs"
               onClick={() => void handleReviewSubmit()}
-              disabled={submittingReview || reviewReason.trim().length < 5}
+              disabled={queue.blocked || submittingReview || reviewReason.trim().length < 5}
             >
               {submittingReview ? t(locale, "submitting") : t(locale, "submitReviewRequest")}
             </Button>
@@ -1140,21 +1084,6 @@ function ReportsTab({ home, locale }: { home: HomeData; locale: Locale }) {
       )}
     </div>
   );
-}
-
-async function compressImage(file: File): Promise<string> {
-  const bitmap = await createImageBitmap(file);
-  const max = 960;
-  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
-  const w = Math.round(bitmap.width * scale);
-  const h = Math.round(bitmap.height * scale);
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("canvas");
-  ctx.drawImage(bitmap, 0, 0, w, h);
-  return canvas.toDataURL("image/jpeg", 0.72);
 }
 
 function MeTab({

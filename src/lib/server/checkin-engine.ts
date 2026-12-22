@@ -14,7 +14,7 @@ import {
 } from "@/lib/geo";
 import { withTransaction, type Sql } from "@/lib/db";
 import { approvedLeaveToday } from "./leave";
-import { proofOk, publicKeyFingerprint, punchMessage, verifyDeviceSignature } from "./device";
+import { proofOk } from "./device";
 import type { Profile, Site } from "./types";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -217,6 +217,28 @@ export async function validateDeviceBinding(
   );
 }
 
+// Resolve the committed event before applying today's leave or assignment
+// rules. A retry must not be mistaken for a new punch after a shift changes.
+async function replay(sql: Sql, userId: string, payload: CheckinPayload) {
+  const [row] = await sql<CheckinResult & { matches: boolean; is_reversed: boolean }>`
+    select c.id, c.type, c.distance_meters, c.status, c.flagged, c.flag_reason,
+           c.actual_time::text as created_at, s.name as site_name, c.site_id, c.is_reversed,
+           (c.type = ${payload.type} and c.site_id = ${payload.siteId}
+             and c.device_id = ${payload.deviceId} and c.source = 'gps'
+             and c.lat = ${payload.lat} and c.lng = ${payload.lng}
+             and c.accuracy_meters is not distinct from ${payload.accuracy ?? null}::float8) as matches
+    from checkins c join sites s on s.id = c.site_id and s.tenant_id = c.tenant_id
+    where c.user_id = ${userId} and c.client_event_id = ${payload.clientEventId}`;
+  if (!row) return;
+  const { matches, is_reversed, ...event } = row;
+  if (!matches) throw new FieldError("EVENT_ID_CONFLICT", "Event conflict");
+  if (is_reversed) throw new FieldError("REVERSED", "Attendance reversed");
+  const [last] = await sql<{ type: string }>`
+    select type from checkins where user_id = ${userId} and is_reversed = false
+    order by actual_time desc, id desc limit 1`;
+  return { ...event, isCheckedIn: last?.type === "check_in", replayed: true };
+}
+
 export async function processCheckin(
   userId: string,
   payload: CheckinPayload,
@@ -225,34 +247,36 @@ export async function processCheckin(
   const { getSql } = await import("@/lib/db");
   const sql = await getSql();
 
-  const meRows = await sql<Profile>`select * from profiles where user_id = ${userId}`;
+  const meRows = await sql<Profile>`select p.* from profiles p join organizations o on o.id = p.tenant_id
+    where p.user_id = ${userId} and o.status in ('active','trial')`;
   const me = meRows[0];
   if (!me) throw new FieldError("NO_PROFILE", "No profile");
   if (!me.active) throw new FieldError("ACCOUNT_PENDING", "Account is not active.");
 
+  // A lost response may be retried after device approval has changed.
+  // A matching signed receipt is read-only and must not rebind the device.
+  if (me.device_id !== payload.deviceId || !me.device_approved) {
+    if (proofOk(payload)) {
+      const committed = await replay(sql, userId, payload);
+      if (committed) return committed;
+    }
+  }
   await validateDeviceBinding(sql, userId, payload, me);
 
   return withTransaction(async (tx) => {
     const locked = await tx<Profile>`
-      select * from profiles where user_id = ${userId} for update`;
+      select p.* from profiles p join organizations o on o.id = p.tenant_id
+      where p.user_id = ${userId} and p.active and o.status in ('active','trial')
+      for update of p for share of o`;
     const user = locked[0];
     if (!user) throw new FieldError("NO_PROFILE", "No profile");
+
+    const previousReceipt = await replay(tx, userId, payload);
+    if (previousReceipt) return previousReceipt;
 
     const onLeave = await approvedLeaveToday(tx, userId);
     if (onLeave) {
       throw new FieldError("ON_LEAVE", "You are on approved leave today.");
-    }
-
-    const existing = await tx<CheckinResult>`
-      select c.id, c.type, c.distance_meters, c.status, c.flagged, c.flag_reason,
-             c.created_at::text as created_at, s.name as site_name, c.site_id
-      from checkins c join sites s on s.id = c.site_id
-      where c.user_id = ${userId} and c.client_event_id = ${payload.clientEventId}
-      limit 1`;
-    if (existing[0]) {
-      const last = await tx<{ type: string }>`
-        select type from checkins where user_id = ${userId} order by created_at desc, id desc limit 1`;
-      return { ...existing[0], isCheckedIn: last[0]?.type === "check_in", replayed: true };
     }
 
     // Scoped to the worker's tenant: a site id from another company is simply
@@ -430,15 +454,9 @@ export async function processCheckin(
 
     const row = inserted[0];
     if (!row) {
-      const dup = await tx<CheckinResult>`
-        select c.id, c.type, c.distance_meters, c.status, c.flagged, c.flag_reason,
-               c.actual_time::text as created_at, s.name as site_name, c.site_id
-        from checkins c join sites s on s.id = c.site_id
-        where c.user_id = ${userId} and c.client_event_id = ${payload.clientEventId}
-        limit 1`;
-      const last = await tx<{ type: string }>`
-        select type from checkins where user_id = ${userId} and is_reversed = false order by actual_time desc, id desc limit 1`;
-      return { ...dup[0], isCheckedIn: last[0]?.type === "check_in", replayed: true };
+      const committed = await replay(tx, userId, payload);
+      if (!committed) throw new Error("UNCONFIRMED");
+      return committed;
     }
 
     await tx`insert into activity_logs (user_id, kind, detail)

@@ -1,3 +1,4 @@
+import { requireMember, requireSite } from "./access.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, withTransaction } from "@/lib/db";
@@ -89,8 +90,8 @@ export const listSchedule = createServerFn({ method: "GET" })
       from assignments a
       join profiles p on p.user_id = a.user_id
       join sites s on s.id = a.site_id
-      left join profiles adm on adm.user_id = a.assigned_by
-      where a.end_date >= ${data.from}::date and a.start_date <= ${data.to}::date
+      left join profiles adm on adm.user_id = a.assigned_by and adm.tenant_id = a.tenant_id
+      where a.tenant_id = ${context.tenantId} and a.end_date >= ${data.from}::date and a.start_date <= ${data.to}::date
       order by a.start_date, s.name, p.full_name`;
     return { rows };
   });
@@ -114,7 +115,7 @@ export const getDailyAssignmentPlan = createServerFn({ method: "GET" })
       select s.id, s.name, s.address, g.name as group_name
       from sites s
       left join site_groups g on g.id = s.group_id
-      where s.active = true
+      where s.tenant_id = ${context.tenantId} and s.active = true
       order by g.name nulls last, s.name`;
 
     // 2. Fetch all active employees
@@ -126,14 +127,14 @@ export const getDailyAssignmentPlan = createServerFn({ method: "GET" })
     }>`
       select user_id, full_name, phone, title
       from profiles
-      where role = 'employee' and active = true
+      where tenant_id = ${context.tenantId} and role = 'employee' and active = true
       order by full_name`;
 
     // 3. Fetch all approved leave for targetDate
     const leave = await sql<{ user_id: string; kind: string }>`
       select user_id, kind
       from leave_requests
-      where status = 'approved'
+      where tenant_id = ${context.tenantId} and status = 'approved'
         and start_date <= ${targetDate}::date
         and end_date >= ${targetDate}::date`;
     const leaveByUser = new Map(leave.map((l) => [l.user_id, l.kind]));
@@ -143,6 +144,7 @@ export const getDailyAssignmentPlan = createServerFn({ method: "GET" })
       select ws.user_id, s.name, ws.level
       from worker_skills ws
       join skills s on s.id = ws.skill_id
+      join profiles p on p.user_id = ws.user_id where p.tenant_id = ${context.tenantId}
       order by ws.level desc`;
     const skillsByUser = new Map<string, { name: string; level: number }[]>();
     for (const s of skills) {
@@ -177,8 +179,8 @@ export const getDailyAssignmentPlan = createServerFn({ method: "GET" })
       from assignments a
       join profiles p on p.user_id = a.user_id
       join sites s on s.id = a.site_id
-      left join profiles adm on adm.user_id = a.assigned_by
-      where a.start_date <= ${targetDate}::date
+      left join profiles adm on adm.user_id = a.assigned_by and adm.tenant_id = a.tenant_id
+      where a.tenant_id = ${context.tenantId} and a.start_date <= ${targetDate}::date
         and a.end_date >= ${targetDate}::date
       order by s.name, p.full_name`;
 
@@ -283,7 +285,7 @@ export const bulkAssignSite = createServerFn({ method: "POST" })
     const status = data.asDraft ? "draft" : "published";
 
     return withTransaction(async (tx) => {
-      const siteRows = await tx<{ name: string }>`select name from sites where id = ${data.siteId}`;
+      const siteRows = await tx<{ name: string }>`select name from sites where tenant_id = ${context.tenantId} and id = ${data.siteId}`;
       const site = siteRows[0];
       if (!site) throw new Error("SITE_NOT_FOUND");
 
@@ -291,12 +293,13 @@ export const bulkAssignSite = createServerFn({ method: "POST" })
       const notificationsToSend: { userId: string; body: string }[] = [];
 
       for (const userId of data.userIds) {
+        await requireMember(tx, context.tenantId, userId);
         // Find existing assignments overlapping with this date range
         const existing = await tx<{ id: number; site_id: number; site_name: string }>`
           select a.id, a.site_id, s.name as site_name
           from assignments a
           join sites s on s.id = a.site_id
-          where a.user_id = ${userId}
+          where a.tenant_id = ${context.tenantId} and a.user_id = ${userId}
             and a.start_date <= ${endDate}::date
             and a.end_date >= ${data.date}::date
           for update`;
@@ -311,7 +314,7 @@ export const bulkAssignSite = createServerFn({ method: "POST" })
           }
           // Remove existing overlapping assignments to re-assign cleanly
           for (const ex of existing) {
-            await tx`delete from assignments where id = ${ex.id}`;
+            await tx`delete from assignments where tenant_id = ${context.tenantId} and id = ${ex.id}`;
           }
         }
 
@@ -324,7 +327,7 @@ export const bulkAssignSite = createServerFn({ method: "POST" })
             ${data.date}::date, ${endDate}::date, ${context.userId}, now()
           )`;
 
-        const profile = await tx<{ full_name: string }>`select full_name from profiles where user_id = ${userId}`;
+        const profile = await tx<{ full_name: string }>`select full_name from profiles where tenant_id = ${context.tenantId} and user_id = ${userId}`;
         if (profile[0]) assignedNames.push(profile[0].full_name);
 
         if (status === "published") {
@@ -345,7 +348,7 @@ export const bulkAssignSite = createServerFn({ method: "POST" })
 
       // If published immediately, send notifications
       for (const item of notificationsToSend) {
-        await notifyAndPush(tx, [item.userId], "New assignment", item.body, "assignment");
+        await notifyAndPush(tx, context.tenantId, [item.userId], "New assignment", item.body, "assignment");
       }
 
       return { ok: true, assignedCount: assignedNames.length, siteName: site.name };
@@ -377,7 +380,7 @@ export const publishAssignments = createServerFn({ method: "POST" })
         from assignments a
         join profiles p on p.user_id = a.user_id
         join sites s on s.id = a.site_id
-        where a.status = 'draft'
+        where a.tenant_id = ${context.tenantId} and a.status = 'draft'
           and a.start_date <= ${data.date}::date
           and a.end_date >= ${data.date}::date
           and (${data.siteId === undefined} or a.site_id = ${data.siteId ?? 0})
@@ -392,7 +395,7 @@ export const publishAssignments = createServerFn({ method: "POST" })
         update assignments
         set status = 'published',
             updated_at = now()
-        where id = any(${draftIds})`;
+        where tenant_id = ${context.tenantId} and id = any(${draftIds})`;
 
       // Log publishing
       await tx`
@@ -407,7 +410,7 @@ export const publishAssignments = createServerFn({ method: "POST" })
       for (const d of drafts) {
         const range = d.end_date !== d.start_date ? `${d.start_date} → ${d.end_date}` : d.start_date;
         const body = `Your assignment at ${d.site_name} (${range}) has been published${d.task ? ` · ${d.task}` : ""}${d.notes ? ` · Note: ${d.notes}` : ""}`;
-        await notifyAndPush(tx, [d.user_id], "Assignment Published", body, "assignment");
+        await notifyAndPush(tx, context.tenantId, [d.user_id], "Assignment Published", body, "assignment");
       }
 
       return { ok: true, publishedCount: drafts.length };
@@ -429,7 +432,7 @@ export const updateAssignmentDetails = createServerFn({ method: "POST" })
           notes = ${notes},
           updated_at = now()
       from profiles p, sites s
-      where a.id = ${data.id}
+      where a.tenant_id = ${context.tenantId} and a.id = ${data.id}
         and p.user_id = a.user_id
         and s.id = a.site_id
       returning a.id, p.full_name, s.name as site_name`;
@@ -470,8 +473,10 @@ export const upsertAssignment = createServerFn({ method: "POST" })
     const status = data.asDraft ? "draft" : "published";
     const sql = await getSql();
 
+    await requireMember(sql, context.tenantId, data.userId);
+    await requireSite(sql, context.tenantId, data.siteId);
     if (data.id) {
-      await sql`update assignments set
+      const updated = await sql`update assignments set
         user_id = ${data.userId},
         site_id = ${data.siteId},
         task = ${task},
@@ -480,7 +485,8 @@ export const upsertAssignment = createServerFn({ method: "POST" })
         start_date = ${data.startDate}::date,
         end_date = ${data.endDate}::date,
         updated_at = now()
-        where id = ${data.id}`;
+        where tenant_id = ${context.tenantId} and id = ${data.id} returning id`;
+      if (!updated.length) throw new Error("ASSIGNMENT_NOT_FOUND");
 
       await sql`
         insert into activity_logs (user_id, kind, detail)
@@ -494,11 +500,11 @@ export const upsertAssignment = createServerFn({ method: "POST" })
         values (${context.userId}, 'assignment_create', ${`Created assignment for user ${data.userId} at site ${data.siteId}`})`;
 
       if (status === "published") {
-        const site = await sql<{ name: string }>`select name from sites where id = ${data.siteId}`;
+        const site = await sql<{ name: string }>`select name from sites where tenant_id = ${context.tenantId} and id = ${data.siteId}`;
         const range =
           data.endDate !== data.startDate ? `${data.startDate} → ${data.endDate}` : data.startDate;
         const body = `You are assigned to ${site[0]?.name ?? "a site"} (${range})${task ? ` · ${task}` : ""}${notes ? ` · Note: ${notes}` : ""}`;
-        await notifyAndPush(sql, [data.userId], "New assignment", body, "assignment");
+        await notifyAndPush(sql, context.tenantId, [data.userId], "New assignment", body, "assignment");
       }
     }
     return { ok: true };
@@ -516,9 +522,10 @@ export const deleteAssignment = createServerFn({ method: "POST" })
       from assignments a
       join profiles p on p.user_id = a.user_id
       join sites s on s.id = a.site_id
-      where a.id = ${data.id}`;
+      where a.tenant_id = ${context.tenantId} and a.id = ${data.id}`;
 
-    await sql`delete from assignments where id = ${data.id}`;
+    if (!info.length) throw new Error("ASSIGNMENT_NOT_FOUND");
+    await sql`delete from assignments where tenant_id = ${context.tenantId} and id = ${data.id}`;
 
     if (info[0]) {
       await sql`
@@ -560,8 +567,8 @@ export const exportDailyAssignmentSheet = createServerFn({ method: "GET" })
       from assignments a
       join sites s on s.id = a.site_id
       join profiles p on p.user_id = a.user_id
-      left join profiles adm on adm.user_id = a.assigned_by
-      where a.start_date <= ${targetDate}::date
+      left join profiles adm on adm.user_id = a.assigned_by and adm.tenant_id = a.tenant_id
+      where a.tenant_id = ${context.tenantId} and a.start_date <= ${targetDate}::date
         and a.end_date >= ${targetDate}::date
       order by s.name, p.full_name`;
 

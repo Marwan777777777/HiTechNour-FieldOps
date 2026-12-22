@@ -46,7 +46,8 @@ export function floatEquals(
 
 export async function profileOf(userId: string, sql: Sql) {
   const rows = await sql<{ user_id: string; active: boolean }>`
-    select user_id, active from profiles where user_id = ${userId}
+    select p.user_id, p.active from profiles p join organizations o on o.id = p.tenant_id
+    where p.user_id = ${userId} and o.status in ('active','trial')
   `;
   return rows[0] ?? null;
 }
@@ -127,7 +128,7 @@ export async function executeSubmitAttendanceRequest(
     select id, user_id, site_id, type, status, request_kind, reason,
            advisory_state, device_id, lat, lng, accuracy_meters, distance_meters
     from attendance_requests
-    where tenant_id = (select tenant_id from profiles where user_id = ${userId}) and client_event_id = ${data.clientEventId}
+    where user_id = ${userId} and client_event_id = ${data.clientEventId}
     limit 1`;
 
   if (existing[0]) {
@@ -154,7 +155,7 @@ export async function executeSubmitAttendanceRequest(
       ${deviceId}, ${data.deviceSignature ?? null}, ${data.clientEventId},
       'pending', 'review_request', now()
     )
-    on conflict do nothing
+    on conflict (tenant_id, client_event_id) do nothing
     returning id, status`;
 
   const row = inserted[0];
@@ -177,7 +178,7 @@ export async function executeSubmitAttendanceRequest(
       select id, user_id, site_id, type, status, request_kind, reason,
              advisory_state, device_id, lat, lng, accuracy_meters, distance_meters
       from attendance_requests
-      where tenant_id = (select tenant_id from profiles where user_id = ${userId}) and client_event_id = ${data.clientEventId}
+      where user_id = ${userId} and client_event_id = ${data.clientEventId}
       limit 1`;
     const ex = raced[0];
     if (!ex || !isMaterialMatch(ex)) {
@@ -222,7 +223,7 @@ export async function executeLogRejectedPunch(
   }>`
     select id, user_id, site_id, type, request_kind
     from attendance_requests
-    where tenant_id = (select tenant_id from profiles where user_id = ${userId}) and client_event_id = ${data.clientEventId}
+    where user_id = ${userId} and client_event_id = ${data.clientEventId}
     limit 1`;
 
   if (existing[0]) {
@@ -251,7 +252,7 @@ export async function executeLogRejectedPunch(
       ${gpsFixAt},
       ${data.lat ?? null}, ${data.lng ?? null}, ${data.accuracy ?? null}, 'outside',
       'GPS rejected: outside radius', ${deviceId}, ${data.clientEventId}, 'rejected', 'rejected_punch', now()
-    ) on conflict do nothing
+    ) on conflict (tenant_id, client_event_id) do nothing
     returning id, status, request_kind`;
 
   const row = ins[0];
@@ -265,7 +266,7 @@ export async function executeLogRejectedPunch(
     }>`
       select id, user_id, site_id, type, request_kind
       from attendance_requests
-      where tenant_id = (select tenant_id from profiles where user_id = ${userId}) and client_event_id = ${data.clientEventId}
+      where user_id = ${userId} and client_event_id = ${data.clientEventId}
       limit 1`;
     const ex = raced[0];
     if (

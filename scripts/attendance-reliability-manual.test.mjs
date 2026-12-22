@@ -367,7 +367,7 @@ describe("Phase 2.2.1: Attendance Reliability & Admin Manual Attendance", () => 
         ) values (
           'worker_1', 1, 'check_in', '${attemptedAt}', 65.4, 'weak_accuracy', 'GPS signal degraded inside concrete building', 'dev_worker_1', '${clientEventId}', 'pending'
         )
-        on conflict (client_event_id) do nothing;
+        on conflict (tenant_id, client_event_id) do nothing;
       `);
 
       // 2. Submit duplicate attempt with same client_event_id (retry)
@@ -377,7 +377,7 @@ describe("Phase 2.2.1: Attendance Reliability & Admin Manual Attendance", () => 
         ) values (
           'worker_1', 1, 'check_in', '${attemptedAt}', 65.4, 'weak_accuracy', 'GPS signal degraded inside concrete building', 'dev_worker_1', '${clientEventId}', 'pending'
         )
-        on conflict (client_event_id) do nothing;
+        on conflict (tenant_id, client_event_id) do nothing;
       `);
 
       const requests = (await pg.query(

@@ -1,11 +1,11 @@
+import { lockAdminTarget, requireSite, adminTenant } from "./access.ts";
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
-import { getSql } from "@/lib/db";
+import { getSql, withTransaction } from "@/lib/db";
 import { cairoDate } from "@/lib/geo";
 import { requireAdmin } from "./admin-guard";
-import type { Profile } from "./types";
 
 function toAuthEmail(username: string) {
   const value = username.trim().toLowerCase();
@@ -33,25 +33,27 @@ export const createWorker = createServerFn({ method: "POST" })
     if (password.length < 8) throw new Error("Password must be at least 8 characters.");
     const email = toAuthEmail(username);
     const role = data.role === "admin" ? "admin" : "employee";
-    const sql = await getSql();
-    const taken = await sql<{ id: string }>`select id from "user" where email = ${email}`;
-    if (taken[0]) throw new Error("That username is already taken.");
-    const id = randomUUID();
     const hash = await hashPassword(password);
-    await sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
-      values (${id}, ${fullName}, ${email}, ${true}, now(), now())`;
-    await sql`insert into "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
-      values (${randomUUID()}, ${id}, ${"credential"}, ${id}, ${hash}, now(), now())`;
-    // New accounts always join the creating admin's organization.
-    await sql`insert into profiles (
-        user_id, email, username, full_name, phone, role, active, device_approved, tenant_id
-      ) values (
-        ${id}, ${email}, ${username.slice(0, 40)}, ${fullName}, ${data.phone?.trim() || null},
-        ${role}, ${true}, ${true}, ${admin.tenant_id}
-      )`;
-    await sql`insert into activity_logs (user_id, kind, detail)
-      values (${context.userId}, ${"create_user"}, ${username})`;
-    return { ok: true, userId: id };
+    return withTransaction(async (sql) => {
+      if (await adminTenant(sql, context.userId) !== admin.tenant_id) throw new Error("FORBIDDEN");
+      const taken = await sql<{ id: string }>`select id from "user" where email = ${email}`;
+      if (taken[0]) throw new Error("That username is already taken.");
+      const id = randomUUID();
+      await sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+        values (${id}, ${fullName}, ${email}, ${true}, now(), now())`;
+      await sql`insert into "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+        values (${randomUUID()}, ${id}, ${"credential"}, ${id}, ${hash}, now(), now())`;
+      // New accounts always join the creating admin's organization.
+      await sql`insert into profiles (
+          user_id, email, username, full_name, phone, role, active, device_approved, tenant_id
+        ) values (
+          ${id}, ${email}, ${username.slice(0, 40)}, ${fullName}, ${data.phone?.trim() || null},
+          ${role}, ${true}, ${true}, ${admin.tenant_id}
+        )`;
+      await sql`insert into activity_logs (user_id, kind, detail)
+        values (${context.userId}, ${"create_user"}, ${username})`;
+      return { ok: true, userId: id };
+    });
   });
 
 export const resetWorkerPassword = createServerFn({ method: "POST" })
@@ -60,21 +62,23 @@ export const resetWorkerPassword = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     if (data.newPassword.length < 8) throw new Error("Password must be at least 8 characters.");
-    const sql = await getSql();
-    const hash = await hashPassword(data.newPassword);
-    const updated = await sql<{ id: string }>`
-      update "account" set password = ${hash}, "updatedAt" = now()
-      where "userId" = ${data.userId} and "providerId" = 'credential'
-      returning id`;
-    if (!updated[0]) {
-      await sql`insert into "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
-        values (${randomUUID()}, ${data.userId}, ${"credential"}, ${data.userId}, ${hash}, now(), now())`;
-    }
-    await sql`update profiles set token_version = token_version + 1 where user_id = ${data.userId}`;
-    await sql`delete from "session" where "userId" = ${data.userId}`;
-    await sql`insert into activity_logs (user_id, kind, detail)
-      values (${context.userId}, ${"reset_password"}, ${data.userId})`;
-    return { ok: true };
+    return withTransaction(async (sql) => {
+      await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
+      const hash = await hashPassword(data.newPassword);
+      const updated = await sql<{ id: string }>`
+        update "account" set password = ${hash}, "updatedAt" = now()
+        where "userId" = ${data.userId} and "providerId" = 'credential'
+        returning id`;
+      if (!updated[0]) {
+        await sql`insert into "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+          values (${randomUUID()}, ${data.userId}, ${"credential"}, ${data.userId}, ${hash}, now(), now())`;
+      }
+      await sql`update profiles set token_version = token_version + 1 where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      await sql`delete from "session" where "userId" = ${data.userId}`;
+      await sql`insert into activity_logs (user_id, kind, detail)
+        values (${context.userId}, ${"reset_password"}, ${data.userId})`;
+      return { ok: true };
+    });
   });
 
 export const setWorkerRole = createServerFn({ method: "POST" })
@@ -85,18 +89,20 @@ export const setWorkerRole = createServerFn({ method: "POST" })
     if (data.userId === context.userId && data.role !== "admin") {
       throw new Error("You cannot demote yourself.");
     }
-    const sql = await getSql();
-    if (data.role !== "admin") {
-      const admins = await sql<{ c: number }>`
-        select count(*)::int as c from profiles where role = 'admin' and active = true`;
-      const target = await sql<{ role: string }>`select role from profiles where user_id = ${data.userId}`;
-      if (target[0]?.role === "admin" && (admins[0]?.c ?? 0) <= 1) {
-        throw new Error("Cannot demote the last admin.");
+    return withTransaction(async (sql) => {
+      await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
+      if (data.role !== "admin") {
+        const admins = await sql<{ c: number }>`
+          select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'admin' and active = true`;
+        const target = await sql<{ role: string }>`select role from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+        if (target[0]?.role === "admin" && (admins[0]?.c ?? 0) <= 1) {
+          throw new Error("Cannot demote the last admin.");
+        }
       }
-    }
-    await sql`update profiles set role = ${data.role}, title = ${data.title ?? null}
-      where user_id = ${data.userId}`;
-    return { ok: true };
+      await sql`update profiles set role = ${data.role}, title = ${data.title ?? null}
+        where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      return { ok: true };
+    });
   });
 
 export const teamRoster = createServerFn({ method: "GET" })
@@ -112,21 +118,22 @@ export const teamRoster = createServerFn({ method: "GET" })
       username: string | null;
     }>`
       select user_id, full_name, title, username from profiles
-      where role = 'employee' and active = true
+      where tenant_id = ${context.tenantId} and role = 'employee' and active = true
       order by full_name`;
     const assigns = await sql<{ user_id: string; site_name: string }>`
       select a.user_id, s.name as site_name
       from assignments a join sites s on s.id = a.site_id
-      where a.start_date <= ${today}::date and a.end_date >= ${today}::date`;
+      where a.tenant_id = ${context.tenantId} and a.start_date <= ${today}::date and a.end_date >= ${today}::date`;
     const skills = await sql<{ user_id: string; name: string; level: number }>`
       select ws.user_id, s.name, ws.level
       from worker_skills ws join skills s on s.id = ws.skill_id
+      join profiles p on p.user_id = ws.user_id where p.tenant_id = ${context.tenantId}
       order by ws.level desc`;
     const monthStart = `${today.slice(0, 7)}-01`;
     const attendance = await sql<{ user_id: string; days: number }>`
       select user_id, count(distinct (created_at at time zone 'Africa/Cairo')::date)::int as days
       from checkins
-      where type = 'check_in' and created_at >= ${monthStart}::date
+      where tenant_id = ${context.tenantId} and type = 'check_in' and created_at >= ${monthStart}::date
       group by user_id`;
     const siteByUser = new Map(assigns.map((a) => [a.user_id, a.site_name]));
     const skillsByUser = new Map<string, { name: string; level: number }[]>();
@@ -146,7 +153,7 @@ export const teamRoster = createServerFn({ method: "GET" })
         c.user_id, c.type, c.created_at::text as created_at, c.distance_meters, s.name as site_name
       from checkins c
       join sites s on s.id = c.site_id
-      where (c.created_at at time zone 'Africa/Cairo')::date = ${today}::date
+      where c.tenant_id = ${context.tenantId} and (c.created_at at time zone 'Africa/Cairo')::date = ${today}::date
       order by c.user_id, c.type, c.created_at desc`;
     const lastByUser = new Map<string, { in?: (typeof lastPunches)[0]; out?: (typeof lastPunches)[0] }>();
     for (const row of lastPunches) {
@@ -201,6 +208,7 @@ export const setSiteSkillNeed = createServerFn({ method: "POST" })
     await requireAdmin(context.userId);
     const needed = Math.max(0, Math.floor(data.workersNeeded));
     const sql = await getSql();
+    await requireSite(sql, context.tenantId, data.siteId);
     if (needed === 0) {
       await sql`delete from site_skill_requirements
         where site_id = ${data.siteId} and skill_id = ${data.skillId}`;
@@ -240,6 +248,7 @@ export const skillCoverage = createServerFn({ method: "GET" })
       from site_skill_requirements r
       join sites s on s.id = r.site_id
       join skills k on k.id = r.skill_id
+      where s.tenant_id = ${context.tenantId}
       order by s.name, k.name`;
     return { rows };
   });

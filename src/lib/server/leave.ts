@@ -1,3 +1,4 @@
+import { requireMember } from "./access.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { adminMiddleware } from "./admin-guard";
@@ -36,7 +37,7 @@ export const requestLeave = createServerFn({ method: "POST" })
     if (!me[0]?.active) throw new Error("ACCOUNT_PENDING");
     const overlap = await sql<{ id: number }>`
       select id from leave_requests
-      where user_id = ${context.userId}
+      where tenant_id = ${context.tenantId} and user_id = ${context.userId}
         and status in ('pending', 'approved')
         and start_date <= ${data.endDate}::date
         and end_date >= ${data.startDate}::date
@@ -49,7 +50,7 @@ export const requestLeave = createServerFn({ method: "POST" })
       select user_id from profiles
       where role = 'admin' and active = true and tenant_id = ${me[0].tenant_id}`;
     await notifyAndPush(
-      sql,
+      sql, context.tenantId,
       admins.map((a) => a.user_id),
       "Leave request",
       `${me[0].full_name}: ${data.kind} ${data.startDate} → ${data.endDate}`,
@@ -76,7 +77,7 @@ export const myLeave = createServerFn({ method: "GET" })
       select id, kind, start_date::text as start_date, end_date::text as end_date,
              reason, status, created_at::text as created_at
       from leave_requests
-      where user_id = ${context.userId}
+      where tenant_id = ${context.tenantId} and user_id = ${context.userId}
       order by created_at desc
       limit 40`;
     const today = await approvedLeaveToday(sql, context.userId);
@@ -85,7 +86,7 @@ export const myLeave = createServerFn({ method: "GET" })
 
 export const adminListLeave = createServerFn({ method: "GET" })
   .middleware([adminMiddleware])
-  .handler(async () => {
+  .handler(async ({ context }) => {
     const sql = await getSql();
     const rows = await sql<{
       id: number;
@@ -102,6 +103,7 @@ export const adminListLeave = createServerFn({ method: "GET" })
              l.reason, l.status, p.full_name, p.user_id, l.created_at::text as created_at
       from leave_requests l
       join profiles p on p.user_id = l.user_id
+      where l.tenant_id = ${context.tenantId}
       order by (l.status = 'pending') desc, l.created_at desc
       limit 80`;
     return { rows };
@@ -120,6 +122,7 @@ export const adminSetLeave = createServerFn({ method: "POST" })
     if (data.endDate < data.startDate) throw new Error("End date must be on or after start.");
     const reason = (data.reason ?? "").trim().slice(0, 500);
     const sql = await getSql();
+    await requireMember(sql, context.tenantId, data.userId);
     await sql`
       insert into leave_requests (user_id, kind, start_date, end_date, reason, status, reviewed_by, reviewed_at)
       values (${data.userId}, ${data.kind}, ${data.startDate}::date, ${data.endDate}::date, ${reason}, 'approved', ${context.userId}, now())`;
@@ -135,16 +138,13 @@ export const reviewLeave = createServerFn({ method: "POST" })
     if (data.status !== "approved" && data.status !== "denied") throw new Error("Invalid status.");
     const sql = await getSql();
     const row = await sql<{ user_id: string; kind: string; start_date: string; end_date: string }>`
-      select user_id, kind, start_date::text as start_date, end_date::text as end_date
-      from leave_requests where id = ${data.id}`;
+      update leave_requests set status = ${data.status}, reviewed_by = ${context.userId}, reviewed_at = now()
+      where tenant_id = ${context.tenantId} and id = ${data.id} and status = 'pending'
+      returning user_id, kind, start_date::text as start_date, end_date::text as end_date`;
     if (!row[0]) throw new Error("Not found.");
-    await sql`
-      update leave_requests
-      set status = ${data.status}, reviewed_by = ${context.userId}, reviewed_at = now()
-      where id = ${data.id} and status = 'pending'`;
     const title = data.status === "approved" ? "Leave approved" : "Leave denied";
     const body = `${row[0].kind} ${row[0].start_date} → ${row[0].end_date}`;
-    await notifyAndPush(sql, [row[0].user_id], title, body, "leave");
+    await notifyAndPush(sql, context.tenantId, [row[0].user_id], title, body, "leave");
     await sql`insert into activity_logs (user_id, kind, detail)
       values (${context.userId}, ${"leave_review"}, ${`${data.status} #${data.id}`})`;
     return { ok: true };

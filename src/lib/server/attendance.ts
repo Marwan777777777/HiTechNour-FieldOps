@@ -22,12 +22,12 @@ export function resolveMonth(monthParam?: string) {
   return { month, start, end, daysInMonth };
 }
 
-export async function getMonthlyAttendance(sql: Sql, userId: string, monthParam?: string) {
+export async function getMonthlyAttendance(sql: Sql, userId: string, tenantId: number, monthParam?: string) {
   const { month, start, end, daysInMonth } = resolveMonth(monthParam);
   const rows = await sql<{ day: string }>`
     select distinct (actual_time at time zone 'Africa/Cairo')::date::text as day
     from checkins
-    where user_id = ${userId}
+    where tenant_id = ${tenantId} and user_id = ${userId}
       and type = 'check_in'
       and is_reversed = false
       and actual_time >= ${start}::date
@@ -41,20 +41,20 @@ export async function getMonthlyAttendance(sql: Sql, userId: string, monthParam?
   };
 }
 
-export async function getDailyHours(sql: Sql, userId: string, monthParam?: string) {
+export async function getDailyHours(sql: Sql, userId: string, tenantId: number, monthParam?: string) {
   const { month, start, end, daysInMonth } = resolveMonth(monthParam);
   const rows = await sql<{ type: string; created_at: string; is_boundary: boolean }>`
     with events as (
       select type, actual_time as event_time, false as is_boundary
       from checkins
-      where user_id = ${userId}
+      where tenant_id = ${tenantId} and user_id = ${userId}
         and is_reversed = false
         and actual_time >= ${start}::date
         and actual_time < ${end}::date
       union all
       select type, attempted_at as event_time, true as is_boundary
       from attendance_requests
-      where user_id = ${userId}
+      where tenant_id = ${tenantId} and user_id = ${userId}
         and request_kind = 'rejected_punch'
         and status = 'rejected'
         and type = 'check_out'
@@ -106,12 +106,12 @@ export async function getDailyHours(sql: Sql, userId: string, monthParam?: strin
 
 export type DayStatus = "present" | "late" | "completed" | "absent";
 
-export async function overviewRoster(sql: Sql) {
+export async function overviewRoster(sql: Sql, tenantId: number) {
   const today = cairoDate();
   const start = addCairoDays(today, -5);
   const workers = await sql<{ user_id: string; full_name: string }>`
     select user_id, full_name from profiles
-    where role = 'employee' and active = true
+    where tenant_id = ${tenantId} and role = 'employee' and active = true
     order by full_name`;
   const events = await sql<{
     user_id: string;
@@ -123,8 +123,8 @@ export async function overviewRoster(sql: Sql) {
     select c.user_id, c.type, c.actual_time::text as created_at,
            (c.actual_time at time zone 'Africa/Cairo')::date::text as day,
            s.name as site_name
-    from checkins c join sites s on s.id = c.site_id
-    where c.is_reversed = false
+    from checkins c join sites s on s.id = c.site_id and s.tenant_id = c.tenant_id
+    where c.tenant_id = ${tenantId} and c.is_reversed = false
       and (c.actual_time at time zone 'Africa/Cairo')::date >= ${start}::date
       and (c.actual_time at time zone 'Africa/Cairo')::date <= ${today}::date
     order by c.actual_time asc`;

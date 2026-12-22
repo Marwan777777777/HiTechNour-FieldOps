@@ -1,76 +1,95 @@
-const SHELL = "htn-shell-v2";
-const ASSETS = "htn-assets-v1";
-const PRECACHE = [
-  "/",
-  "/login",
-  "/logo-htn.png",
-  "/logo-mark.png",
-  "/icon-192.png",
-  "/icon-512.png",
-  "/favicon.png",
-  "/favicon.svg",
-  "/favicon-32.png",
-];
-
-function isViteDev(url) {
-  return (
-    url.pathname.startsWith("/@") ||
-    url.pathname.includes("node_modules") ||
-    url.pathname.endsWith(".ts") ||
-    url.pathname.endsWith(".tsx") ||
-    url.search.includes("t=") ||
-    url.pathname.startsWith("/src/")
-  );
-}
+// Never cache personalized HTML, auth, API or server-function responses.
+const SHELL = "htn-shell-v3";
+const ASSETS = "htn-assets-v2";
+const OFFLINE = "/offline.html";
 
 self.addEventListener("install", (event) => {
+  // Keep the last usable worker if the recovery document cannot be installed.
+  // Do not take over a client in the middle of a punch or an evidence upload.
   event.waitUntil(
-    caches.open(SHELL).then((cache) => cache.addAll(PRECACHE).catch(() => undefined)),
+    caches.open(SHELL).then(async (cache) => {
+      const res = await fetch(OFFLINE, { cache: "reload", credentials: "omit" });
+      if (!res.ok || res.redirected || !res.headers.get("content-type")?.includes("text/html")) {
+        throw new Error("Offline page unavailable");
+      }
+      await cache.put(OFFLINE, res);
+    }),
   );
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== SHELL && k !== ASSETS).map((k) => caches.delete(k))),
-    ),
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter(
+              (key) => /^htn-(shell|assets)-v\d+$/.test(key) && key !== SHELL && key !== ASSETS,
+            )
+            .map((key) => caches.delete(key)),
+        ),
+      ),
   );
-  self.clients.claim();
 });
+
+async function navigate(req) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(req, { signal: controller.signal });
+    if (![502, 503, 504].includes(response.status)) return response;
+  } catch {
+    // Only the static recovery page is safe on a shared device.
+  } finally {
+    clearTimeout(timer);
+  }
+  const offline = await caches.match(OFFLINE, { cacheName: SHELL }).catch(() => undefined);
+  return (
+    offline ??
+    new Response("Offline · لا يوجد اتصال", {
+      status: 503,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    })
+  );
+}
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
-  if (req.method !== "GET") return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api") || url.pathname.startsWith("/_server")) return;
-  if (isViteDev(url)) return;
-
+  if (
+    req.method !== "GET" ||
+    url.origin !== self.location.origin ||
+    /^\/(api|_server|auth)(\/|$)/.test(url.pathname)
+  )
+    return;
   if (req.mode === "navigate") {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(SHELL).then((c) => c.put("/", copy));
-          return res;
-        })
-        .catch(() => caches.match("/") || caches.match(req)),
-    );
+    event.respondWith(navigate(req));
     return;
   }
-
+  if (
+    !url.pathname.startsWith("/assets/") ||
+    url.search ||
+    !["style", "script", "font", "image"].includes(req.destination)
+  )
+    return;
   event.respondWith(
-    caches.match(req).then((cached) => {
+    (async () => {
+      const cache = await caches.open(ASSETS).catch(() => undefined);
+      const cached = await cache?.match(req).catch(() => undefined);
       if (cached) return cached;
-      return fetch(req).then((res) => {
-        if (res.ok && (url.pathname.startsWith("/assets") || PRECACHE.includes(url.pathname))) {
-          const copy = res.clone();
-          caches.open(ASSETS).then((c) => c.put(req, copy));
-        }
-        return res;
-      });
-    }),
+      const res = await fetch(req);
+      if (
+        cache &&
+        res.status === 200 &&
+        !res.redirected &&
+        !res.headers.get("content-type")?.includes("text/html") &&
+        !/private|no-store/i.test(res.headers.get("cache-control") ?? "")
+      ) {
+        await cache.put(req, res.clone()).catch(() => undefined);
+      }
+      return res;
+    })(),
   );
 });
 

@@ -1,3 +1,4 @@
+import { Dashboard, Workspace } from "./operations";
 import {
   CalendarDays,
   ChevronDown,
@@ -21,7 +22,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
-import { Empty, FlagChip, Kicker, Panel, Stat, BrandMark } from "@/components/chrome";
+import { Empty, FlagChip, Kicker, Panel, Stat } from "@/components/chrome";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cairoDate, cairoTimeStr, cairoToIso, needsMapsExpand, parseGoogleMapsUrl } from "@/lib/geo";
 import { type Locale, type Msg, t } from "@/lib/i18n";
@@ -81,6 +82,7 @@ import { formatDurationMinutes } from "@/lib/duration";
 import { StatusChip } from "@/components/ui/status-chip";
 
 type AdminTab =
+  | "workspace"
   | "overview"
   | "queue"
   | "people"
@@ -109,6 +111,7 @@ const NAV_SECTIONS: {
     titleKey: "navOperations",
     items: [
       { id: "overview", label: "overview", icon: LayoutDashboard },
+      { id:"workspace",label:"workspace",icon:ClipboardList },
       { id: "queue", label: "queue", icon: Flag },
       { id: "attendance", label: "attendance", icon: History },
       { id: "schedule", label: "schedule", icon: CalendarDays },
@@ -143,7 +146,7 @@ const NAV_SECTIONS: {
 const ALL_NAV_ITEMS = NAV_SECTIONS.flatMap((s) => s.items);
 
 // Mobile thumb-reachable primary tabs
-const MOBILE_PRIMARY: AdminTab[] = ["overview", "queue", "people", "attendance", "sites"];
+const MOBILE_PRIMARY: AdminTab[] = ["overview", "queue", "people", "attendance", "workspace"];
 
 function loginName(row: { username?: string | null; email?: string | null }) {
   const u = row.username?.trim();
@@ -181,6 +184,7 @@ export function AdminApp({
   onHome: (next: HomeData) => void;
 }) {
   const [tab, setTab] = useState<AdminTab>("overview");
+  const [project, setProject] = useState({site:0,view:"overview"});
   const [moreOpen, setMoreOpen] = useState(false);
   const moreTabs = ALL_NAV_ITEMS.filter((item) => !MOBILE_PRIMARY.includes(item.id));
   const activeInMore = moreTabs.some((item) => item.id === tab);
@@ -217,14 +221,7 @@ export function AdminApp({
     <div className="flex min-h-dvh">
       {/* Desktop Grouped Sidebar Navigation */}
       <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col overflow-y-auto border-e border-line bg-surface md:flex">
-        <div className="flex items-center gap-3 px-4 py-4 border-b border-line/60">
-          <BrandMark className="h-10 w-auto" />
-          <div>
-            <p className="font-display text-sm font-bold tracking-tight text-fg">{t(locale, "adminDesk")}</p>
-            <span className="font-mono text-[10px] text-faint">HiTechNour FieldOps</span>
-          </div>
-        </div>
-        <nav className="flex-1 space-y-4 px-2.5 py-3">
+        <nav className="ops-nav flex-1 space-y-4 px-2.5 py-3">
           {NAV_SECTIONS.map((section) => (
             <div key={section.titleKey} className="space-y-0.5">
               <h3 className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-muted/70">
@@ -236,7 +233,7 @@ export function AdminApp({
                 const badge = getBadgeCount(item.id);
                 return (
                   <button
-                    key={item.id}
+                    key={item.id} aria-current={active?"page":undefined}
                     type="button"
                     onClick={() => setTab(item.id)}
                     className={`flex min-h-10 w-full items-center justify-between rounded-lg px-3 text-sm font-medium transition-colors ${
@@ -264,7 +261,11 @@ export function AdminApp({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex-1 overflow-auto p-4 pb-24 md:p-6 md:pb-6">
-          {tab === "overview" ? <Overview locale={locale} onNavigate={(nextTab) => setTab(nextTab)} /> : null}
+          {tab === "overview" && <>
+          <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} manage={()=>setTab("sites")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
+          <details><summary className="ops-link cursor-pointer mb-4 text-accent">{locale==="ar"?"تفاصيل الحضور والمراجعة":"Attendance & review details"}</summary>
+          <Overview locale={locale} onNavigate={setTab} /></details></>}
+          {tab==="workspace"&&<Workspace locale={locale} owner={home.me.user_id} initial={project.site} view={project.view}/>}
           {tab === "queue" ? <Queue locale={locale} /> : null}
           {tab === "people" ? <People locale={locale} home={home} /> : null}
           {tab === "attendance" ? <Attendance locale={locale} /> : null}

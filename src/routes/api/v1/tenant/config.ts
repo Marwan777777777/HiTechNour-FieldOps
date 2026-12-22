@@ -31,7 +31,12 @@ export const Route = createFileRoute("/api/v1/tenant/config")({
             host: request.headers.get("x-forwarded-host") ?? url.host,
           });
           return json(
-            { ...config, isDefault: config.id === DEFAULT_TENANT_ID, cssVariables: tenantCssVariables(config) },
+            {
+              id: config.id, name: config.name, slug: config.slug, logoUrl: config.logoUrl,
+              primaryColor: config.primaryColor, accentColor: config.accentColor,
+              isDefault: config.id === DEFAULT_TENANT_ID,
+              cssVariables: tenantCssVariables(config),
+            },
             200,
             // Personalised when signed in: never let a shared cache serve it.
             { "cache-control": userId ? "private, no-store" : "public, max-age=300", vary: "cookie" },

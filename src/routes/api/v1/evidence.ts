@@ -43,6 +43,7 @@ export const Route = createFileRoute("/api/v1/evidence")({
             return json({ error: "BAD_JSON" }, 400);
           }
           if (!body || typeof body !== "object") return json({ error: "BAD_JSON" }, 400);
+          if (body.purpose === "site") return json({ error: "BAD_PURPOSE" }, 400);
           const stored = await storeEvidence(await getSql(), actor, body);
           return json(stored, stored.duplicate ? 200 : 201);
         } catch (err) {
