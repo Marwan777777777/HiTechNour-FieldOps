@@ -14,19 +14,19 @@ import {
 export async function loadDailyReport(sql: Sql, date: string): Promise<DailyReport> {
   const workers = await sql<Worker>`
     select user_id, full_name from profiles
-    where role = 'employee' and active = true
+    where tenant_id = 1 and role = 'employee' and active = true
     order by full_name`;
   const punches = await sql<PunchRow>`
     select c.user_id, c.type, s.name as site_name, c.distance_meters,
            c.accuracy_meters, c.status, c.source, c.is_manual, c.flagged, c.flag_reason, c.auto_closed,
            (extract(epoch from c.actual_time) * 1000)::bigint as at_ms
     from checkins c join sites s on s.id = c.site_id
-    where c.is_reversed = false
+    where c.tenant_id = 1 and c.is_reversed = false
       and (c.actual_time at time zone 'Africa/Cairo')::date = ${date}::date
     order by c.actual_time asc`;
   const leaves = await sql<LeaveRow>`
     select user_id, kind from leave_requests
-    where status = 'approved'
+    where tenant_id = 1 and status = 'approved'
       and start_date <= ${date}::date and end_date >= ${date}::date`;
   return buildReport({ date, workers, punches, leaves });
 }
@@ -74,7 +74,18 @@ export async function sendDailyReport(date: string, opts: { force?: boolean } = 
   if (!to.length) throw new Error("REPORT_RECIPIENTS is empty");
   const sql = await getSql();
   if (!opts.force) {
-    const claimed = await sql<{ report_date: string }>`
+    // Permit the live writer to finish during the tenant key cutover.
+    const [schema] = await sql<{ scoped: boolean }>`
+      select exists(select 1 from pg_attribute where attrelid='daily_report_log'::regclass
+        and attname='tenant_id' and not attisdropped) as scoped`;
+    const claimed = schema.scoped ? await sql<{ report_date: string }>`
+      insert into daily_report_log (tenant_id, report_date, status) values (1, ${date}::date, 'sending')
+      on conflict (tenant_id, report_date) do update
+        set status = 'sending', detail = null, updated_at = now()
+        where daily_report_log.status = 'failed'
+           or (daily_report_log.status = 'sending'
+               and daily_report_log.updated_at < now() - interval '10 minutes')
+      returning report_date::text as report_date` : await sql<{ report_date: string }>`
       insert into daily_report_log (report_date, status) values (${date}::date, 'sending')
       on conflict (report_date) do update
         set status = 'sending', detail = null, updated_at = now()
@@ -89,13 +100,13 @@ export async function sendDailyReport(date: string, opts: { force?: boolean } = 
     await sendMail(report, to);
     if (!opts.force) {
       await sql`update daily_report_log set status = 'sent', updated_at = now()
-        where report_date = ${date}::date`;
+        where report_date = ${date}::date and coalesce(to_jsonb(daily_report_log)->>'tenant_id','1') = '1'`;
     }
     return { sent: true as const, to: to.length, subject: reportSubject(report) };
   } catch (err) {
     if (!opts.force) {
       await sql`update daily_report_log set status = 'failed', detail = ${String(err).slice(0, 300)},
-        updated_at = now() where report_date = ${date}::date`;
+        updated_at = now() where report_date = ${date}::date and coalesce(to_jsonb(daily_report_log)->>'tenant_id','1') = '1'`;
     }
     throw err;
   }

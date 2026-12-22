@@ -127,7 +127,7 @@ export async function executeSubmitAttendanceRequest(
     select id, user_id, site_id, type, status, request_kind, reason,
            advisory_state, device_id, lat, lng, accuracy_meters, distance_meters
     from attendance_requests
-    where client_event_id = ${data.clientEventId}
+    where tenant_id = (select tenant_id from profiles where user_id = ${userId}) and client_event_id = ${data.clientEventId}
     limit 1`;
 
   if (existing[0]) {
@@ -154,7 +154,7 @@ export async function executeSubmitAttendanceRequest(
       ${deviceId}, ${data.deviceSignature ?? null}, ${data.clientEventId},
       'pending', 'review_request', now()
     )
-    on conflict (client_event_id) do nothing
+    on conflict do nothing
     returning id, status`;
 
   const row = inserted[0];
@@ -177,7 +177,7 @@ export async function executeSubmitAttendanceRequest(
       select id, user_id, site_id, type, status, request_kind, reason,
              advisory_state, device_id, lat, lng, accuracy_meters, distance_meters
       from attendance_requests
-      where client_event_id = ${data.clientEventId}
+      where tenant_id = (select tenant_id from profiles where user_id = ${userId}) and client_event_id = ${data.clientEventId}
       limit 1`;
     const ex = raced[0];
     if (!ex || !isMaterialMatch(ex)) {
@@ -222,7 +222,7 @@ export async function executeLogRejectedPunch(
   }>`
     select id, user_id, site_id, type, request_kind
     from attendance_requests
-    where client_event_id = ${data.clientEventId}
+    where tenant_id = (select tenant_id from profiles where user_id = ${userId}) and client_event_id = ${data.clientEventId}
     limit 1`;
 
   if (existing[0]) {
@@ -251,7 +251,7 @@ export async function executeLogRejectedPunch(
       ${gpsFixAt},
       ${data.lat ?? null}, ${data.lng ?? null}, ${data.accuracy ?? null}, 'outside',
       'GPS rejected: outside radius', ${deviceId}, ${data.clientEventId}, 'rejected', 'rejected_punch', now()
-    ) on conflict (client_event_id) do nothing
+    ) on conflict do nothing
     returning id, status, request_kind`;
 
   const row = ins[0];
@@ -265,7 +265,7 @@ export async function executeLogRejectedPunch(
     }>`
       select id, user_id, site_id, type, request_kind
       from attendance_requests
-      where client_event_id = ${data.clientEventId}
+      where tenant_id = (select tenant_id from profiles where user_id = ${userId}) and client_event_id = ${data.clientEventId}
       limit 1`;
     const ex = raced[0];
     if (
