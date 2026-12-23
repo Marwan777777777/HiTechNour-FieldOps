@@ -19,6 +19,7 @@ export const adminOverview = createServerFn({ method: "GET" })
     const today = roster.today;
     const [onSite, todayPunchesRaw, flagged, pending, openReports, pendingLeave, pendingRequests, rejectedPunches, pendingDevices] = await Promise.all([
       sql<{
+        id: number;
         user_id: string;
         full_name: string;
         site_name: string;
@@ -27,13 +28,13 @@ export const adminOverview = createServerFn({ method: "GET" })
         stale: boolean;
         distance_meters: number;
       }>`
-        select p.user_id, p.full_name, s.name as site_name, c.actual_time::text as created_at,
+        select c.id, p.user_id, p.full_name, s.name as site_name, c.actual_time::text as created_at,
                (extract(epoch from (now() - c.actual_time)) / 3600.0)::float as hours_open,
                (extract(epoch from (now() - c.actual_time)) / 3600.0 >= 12) as stale,
                c.distance_meters
         from profiles p
         join lateral (
-          select type, site_id, actual_time, distance_meters from checkins
+          select id, type, site_id, actual_time, distance_meters from checkins
           where user_id = p.user_id and is_reversed = false
           order by actual_time desc, id desc
           limit 1
@@ -52,7 +53,7 @@ export const adminOverview = createServerFn({ method: "GET" })
       sql<{ c: number }>`select count(*)::int as c from leave_requests where tenant_id = ${context.tenantId} and status = 'pending'`,
       sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'review_request'`,
       sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'rejected_punch'`,
-      sql<{ c: number }>`select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'employee' and (pending_device_id is not null or device_approved = false or active = false)`,
+      sql<{ c: number }>`select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'employee' and (pending_device_id is not null or (active = false and not exists (select 1 from checkins c where c.user_id = profiles.user_id)))`,
     ]);
 
     // "On site now" and "Today's punches" used to be two separate panels
@@ -63,7 +64,7 @@ export const adminOverview = createServerFn({ method: "GET" })
     const openByUser = new Map(onSite.map((o) => [o.user_id, o]));
     const todayPunches = todayPunchesRaw.map((row) => {
       const open = row.type === "check_in" ? openByUser.get(row.user_id) : undefined;
-      const isOpenShift = Boolean(open && open.created_at === row.created_at);
+      const isOpenShift = Boolean(open && open.id === row.id);
       return {
         ...row,
         isOpenShift,
@@ -124,7 +125,7 @@ export const listFlagged = createServerFn({ method: "GET" })
     }>`
       select user_id, full_name, email, pending_device_id, active, device_approved
       from profiles
-      where tenant_id = ${context.tenantId} and role = 'employee' and (active = false or pending_device_id is not null or device_approved = false)
+      where tenant_id = ${context.tenantId} and role = 'employee' and (pending_device_id is not null or (active = false and not exists (select 1 from checkins c where c.user_id = profiles.user_id)))
       order by created_at desc`;
     return { flagged, pendingPeople };
   });
@@ -495,6 +496,24 @@ export const approveDevice = createServerFn({ method: "POST" })
     return executeApproveDevice(sql, data.userId, data.expectedDeviceId, context.userId);
   });
 
+export const rejectDevice = createServerFn({ method: "POST" })
+  .validator((d: { userId: string; expectedDeviceId: string }) => d)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    await requireAdmin(context.userId);
+    const sql = await getSql();
+    await requireMember(sql, context.tenantId, data.userId);
+    const rows = await sql`update profiles
+      set pending_device_id = null, pending_device_public_key = null, pending_device_webauthn_id = null
+      where tenant_id = ${context.tenantId} and user_id = ${data.userId}
+        and pending_device_id = ${data.expectedDeviceId}
+      returning user_id`;
+    if (!rows.length) throw new Error("DEVICE_REQUEST_CHANGED");
+    await sql`insert into activity_logs (user_id, kind, detail)
+      values (${context.userId}, ${"reject_device"}, ${data.userId})`;
+    return { ok: true };
+  });
+
 export const resetDevice = createServerFn({ method: "POST" })
   .validator((d: { userId: string }) => d)
   .middleware([authMiddleware])
@@ -530,9 +549,10 @@ export const closeOpenShift = createServerFn({ method: "POST" })
       created_at: string;
       device_id: string;
     }>`
-      select type, site_id, lat, lng, created_at::text as created_at, device_id
+      select type, site_id, lat, lng, actual_time::text as created_at, device_id
       from checkins where tenant_id = ${context.tenantId} and user_id = ${data.userId}
-      order by created_at desc, id desc limit 1`;
+        and is_reversed = false
+      order by actual_time desc, id desc limit 1`;
     const row = last[0];
     if (!row || row.type !== "check_in") throw new Error("NOT_CHECKED_IN");
     const opened = new Date(row.created_at).getTime();
@@ -541,11 +561,11 @@ export const closeOpenShift = createServerFn({ method: "POST" })
     await sql`
       insert into checkins (
         user_id, site_id, type, client_event_id, lat, lng, distance_meters, status,
-        device_id, device_matched, flagged, auto_closed, created_at
+        device_id, device_matched, flagged, auto_closed, created_at, actual_time
       ) values (
         ${data.userId}, ${row.site_id}, ${"check_out"}, ${randomUUID()},
         ${row.lat}, ${row.lng}, ${0}, ${"inside"},
-        ${row.device_id}, ${true}, ${false}, ${true}, ${closedAt.toISOString()}
+        ${row.device_id}, ${true}, ${false}, ${true}, ${closedAt.toISOString()}, ${closedAt.toISOString()}
       )`;
     await sql`insert into activity_logs (user_id, kind, detail)
       values (${context.userId}, ${"close_shift"}, ${data.userId})`;

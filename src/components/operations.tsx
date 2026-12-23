@@ -214,6 +214,8 @@ export function Dashboard({
     absentToday: number;
   };
 }) {
+  const [find, setFind] = useState("");
+  const [hidden, setHidden] = useState(false);
   const q = useOperations(owner),
     d = q.data,
     l = label(locale),
@@ -286,8 +288,23 @@ export function Dashboard({
               {rows.filter((r) => r.attention).length} {ar ? "تحتاج للمتابعة" : "need attention"}
             </small>
           </div>
+          <div className="flex gap-2">
+            <input
+              type="search"
+              className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm"
+              placeholder={ar ? "ابحث عن موقع أو عميل" : "Search site or client"}
+              value={find}
+              onChange={(e) => { setFind(e.target.value); setHidden(false); }}
+            />
+            <Button variant="outline" size="sm" aria-expanded={!hidden} onClick={() => setHidden(!hidden)}>
+              {hidden ? (ar ? "إظهار" : "Show") : (ar ? "إخفاء" : "Hide")} ({rows.length})
+            </Button>
+          </div>
           {!rows.length && l("empty")}
-          {rows.map(({ s, issues, delayed, missing, pending }) => (
+          <div className="max-h-[60dvh] overflow-y-auto" hidden={hidden}>
+          {rows
+            .filter(({ s }) => `${s.name} ${s.client}`.toLowerCase().includes(find.trim().toLowerCase()))
+            .map(({ s, issues, delayed, missing, pending }) => (
             <article key={s.id}>
               <div className="ops-row">
                 <button className="ops-link" onClick={() => open(s.id, "overview")}>
@@ -330,6 +347,7 @@ export function Dashboard({
               </div>
             </article>
           ))}
+          </div>
         </section>
         <div className="grid content-start gap-4">
           <section className="ops-panel ops-list">

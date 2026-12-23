@@ -31,6 +31,9 @@ export type SiteAssignmentGroup = {
   site_name: string;
   address: string | null;
   group_name: string | null;
+  lat: number;
+  lng: number;
+  priority: string;
   assigned_count: number;
   assignments: {
     id: number;
@@ -111,8 +114,11 @@ export const getDailyAssignmentPlan = createServerFn({ method: "GET" })
       name: string;
       address: string | null;
       group_name: string | null;
+      lat: number;
+      lng: number;
+      priority: string;
     }>`
-      select s.id, s.name, s.address, g.name as group_name
+      select s.id, s.name, s.address, g.name as group_name, s.lat, s.lng, s.priority
       from sites s
       left join site_groups g on g.id = s.group_id
       where s.tenant_id = ${context.tenantId} and s.active = true
@@ -207,6 +213,9 @@ export const getDailyAssignmentPlan = createServerFn({ method: "GET" })
         site_name: s.name,
         address: s.address,
         group_name: s.group_name,
+        lat: s.lat,
+        lng: s.lng,
+        priority: s.priority,
         assigned_count: siteAssigns.length,
         assignments: siteAssigns.map((a) => ({
           id: a.id,
@@ -507,6 +516,19 @@ export const upsertAssignment = createServerFn({ method: "POST" })
         await notifyAndPush(sql, context.tenantId, [data.userId], "New assignment", body, "assignment");
       }
     }
+    return { ok: true };
+  });
+
+export const setSitePriority = createServerFn({ method: "POST" })
+  .validator((d: { siteId: number; priority: string }) => d)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    await requireAdmin(context.userId);
+    if (!["low", "normal", "high", "urgent"].includes(data.priority)) throw new Error("Invalid priority.");
+    const sql = await getSql();
+    await requireSite(sql, context.tenantId, data.siteId);
+    await sql`update sites set priority = ${data.priority}
+      where tenant_id = ${context.tenantId} and id = ${data.siteId}`;
     return { ok: true };
   });
 

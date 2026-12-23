@@ -1060,3 +1060,16 @@
   .print-site article,.print-site tr{break-inside:avoid}
   .print-site img{max-width:55%;max-height:300px}
 }
+
+/* The sign-in screen is dark in every theme. Colour the page behind it too,
+   otherwise iOS paints the status bar with the light app background. */
+html:has(#login-screen),
+body:has(#login-screen) {
+  background: #1c2839;
+  color-scheme: dark;
+}
+@media (max-width: 480px) {
+  #login-screen .login-panel {
+    padding-top: max(24px, env(safe-area-inset-top));
+  }
+}

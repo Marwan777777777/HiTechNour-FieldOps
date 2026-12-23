@@ -47,14 +47,15 @@ import {
   type AvailableWorker,
   type SiteAssignmentGroup,
 } from "@/lib/server/schedule";
+import { DailyBoard } from "./daily-board";
 
-type ViewMode = "site" | "overview" | "calendar";
+type ViewMode = "board" | "site" | "overview" | "calendar";
 
 export function AdminSchedule({ locale }: { locale: Locale }) {
   const queryClient = useQueryClient();
   const today = cairoDate();
   const [selectedDate, setSelectedDate] = useState(today);
-  const [viewMode, setViewMode] = useState<ViewMode>("site");
+  const [viewMode, setViewMode] = useState<ViewMode>("board");
   const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null);
 
   // Modals
@@ -205,7 +206,16 @@ export function AdminSchedule({ locale }: { locale: Locale }) {
       </div>
 
       {/* 3. View Switcher Tabs */}
-      <div className="flex border-b border-line">
+      <div className="flex overflow-x-auto border-b border-line">
+        <button
+          type="button"
+          onClick={() => setViewMode("board")}
+          className={`whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium ${
+            viewMode === "board" ? "border-accent text-accent" : "border-transparent text-muted"
+          }`}
+        >
+          {locale === "ar" ? "توزيعة اليوم" : "Daily board"}
+        </button>
         <button
           type="button"
           onClick={() => setViewMode("site")}
@@ -247,6 +257,8 @@ export function AdminSchedule({ locale }: { locale: Locale }) {
       {/* 4. Tab Content */}
       {planQuery.isLoading ? (
         <Skeleton className="h-96" />
+      ) : viewMode === "board" ? (
+        <DailyBoard locale={locale} date={selectedDate} sites={sites} workers={availableWorkers} onRefresh={refreshAll} />
       ) : viewMode === "site" ? (
         <SitePlannerView
           locale={locale}

@@ -17,7 +17,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -31,6 +31,8 @@ import {
   adminOverview,
   adminReports,
   approveDevice,
+  rejectDevice,
+  deleteWorker as removeSignup,
   closeOpenShift,
   createManualAttendance,
   exportAttendanceCsv,
@@ -185,6 +187,10 @@ export function AdminApp({
 }) {
   const [tab, setTab] = useState<AdminTab>("overview");
   const [project, setProject] = useState({site:0,view:"overview"});
+  const [homeView, setHomeView] = useState<"sites" | "attendance">("sites");
+  useEffect(() => {
+    if (window.localStorage.getItem("htn-home-view") === "attendance") setHomeView("attendance");
+  }, []);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreTabs = ALL_NAV_ITEMS.filter((item) => !MOBILE_PRIMARY.includes(item.id));
   const activeInMore = moreTabs.some((item) => item.id === tab);
@@ -262,9 +268,23 @@ export function AdminApp({
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex-1 overflow-auto p-4 pb-24 md:p-6 md:pb-6">
           {tab === "overview" && <>
-          <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} manage={()=>setTab("sites")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
-          <details><summary className="ops-link cursor-pointer mb-4 text-accent">{locale==="ar"?"تفاصيل الحضور والمراجعة":"Attendance & review details"}</summary>
-          <Overview locale={locale} onNavigate={setTab} /></details></>}
+            <div className="mb-4 flex gap-1 rounded-xl border border-line bg-surface p-1">
+              {(["sites", "attendance"] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={homeView === v}
+                  onClick={() => { setHomeView(v); window.localStorage.setItem("htn-home-view", v); }}
+                  className={`min-h-10 flex-1 rounded-lg text-sm font-medium ${homeView === v ? "bg-accent text-accent-fg" : "text-muted"}`}
+                >
+                  {v === "sites" ? (locale === "ar" ? "المواقع" : "Sites") : (locale === "ar" ? "الحضور والمراجعة" : "Attendance & review")}
+                </button>
+              ))}
+            </div>
+            {homeView === "sites"
+              ? <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} manage={()=>setTab("sites")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
+              : <Overview locale={locale} onNavigate={setTab} />}
+          </>}
           {tab==="workspace"&&<Workspace locale={locale} owner={home.me.user_id} initial={project.site} view={project.view}/>}
           {tab === "queue" ? <Queue locale={locale} /> : null}
           {tab === "people" ? <People locale={locale} home={home} /> : null}
@@ -510,8 +530,8 @@ function Overview({
                 <p className="text-[11px] text-muted leading-tight">
                   {t(locale, "staleShiftDesc")}
                 </p>
-                <div className="space-y-1.5 pt-1">
-                  {(d.staleShiftsList ?? []).slice(0, 3).map((stale) => (
+                <div className="max-h-56 space-y-1.5 overflow-y-auto pt-1">
+                  {(d.staleShiftsList ?? []).map((stale) => (
                     <div key={stale.user_id} className="flex items-center justify-between gap-2 text-xs">
                       <span className="truncate font-medium text-fg max-w-[140px]">{stale.full_name}</span>
                       <Button
@@ -621,7 +641,7 @@ function Overview({
             {(d.pendingDevices ?? 0) > 0 ? (
               <button
                 type="button"
-                onClick={() => onNavigate("people")}
+                onClick={() => onNavigate("queue")}
                 className="flex flex-col justify-between rounded-xl border border-line bg-surface p-3 text-start hover:bg-elevated/40 transition-colors"
               >
                 <div className="flex items-center justify-between w-full">
@@ -696,7 +716,7 @@ function Overview({
         {(d.todayPunches ?? []).length === 0 ? (
           <Empty>{t(locale, "emptyTimeline")}</Empty>
         ) : (
-          <ul className="grid gap-0 divide-y divide-line/40">
+          <ul className="grid max-h-96 gap-0 divide-y divide-line/40 overflow-y-auto">
             {d.todayPunches.map((row) => (
               <li
                 key={row.id}
@@ -721,7 +741,7 @@ function Overview({
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
                   <p className="font-mono text-xs text-faint">
-                    {new Date(row.created_at).toLocaleTimeString(locale === "ar" ? "ar-EG" : "en-US")}
+                    {new Date(row.actual_time ?? row.created_at).toLocaleTimeString(locale === "ar" ? "ar-EG" : "en-US")}
                     {" · "}
                     {Math.round(row.distance_meters)} m
                     {row.status === "outside" ? (
@@ -1265,6 +1285,30 @@ function Queue({ locale }: { locale: Locale }) {
                           {t(locale, "approveDevice")}
                         </Button>
                       ) : null}
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        className="h-9 px-3 text-xs"
+                        onClick={async () => {
+                          const ar = locale === "ar";
+                          const name = p.full_name || p.email;
+                          if (!window.confirm(p.pending_device_id
+                            ? (ar ? `رفض هاتف ${name}؟` : `Reject the new phone for ${name}?`)
+                            : (ar ? `حذف حساب ${name}؟` : `Delete the account of ${name}? This cannot be undone.`))) return;
+                          try {
+                            if (p.pending_device_id) {
+                              await rejectDevice({ data: { userId: p.user_id, expectedDeviceId: p.pending_device_id } });
+                            } else {
+                              await removeSignup({ data: { userId: p.user_id } });
+                            }
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : "Failed");
+                          }
+                          refresh();
+                        }}
+                      >
+                        {locale === "ar" ? "رفض" : "Reject"}
+                      </Button>
                       {!p.active ? (
                         <Button
                           size="sm"
@@ -1389,7 +1433,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const list = useQuery({
     queryKey: ["htn-workers", q],
-    queryFn: () => listWorkers({ data: { q, includeInactive: true } }),
+    queryFn: () => listWorkers({ data: { q, includeInactive: true, pageSize: 500 } }),
   });
   const detail = useQuery({
     queryKey: ["htn-worker", selected],
@@ -1428,7 +1472,9 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
         {list.isLoading ? (
           <Skeleton className="mt-4 h-64" />
         ) : (
-          <ul className="mt-3 grid gap-1">
+          <>
+          <p className="mt-2 text-xs text-muted">{list.data?.total ?? 0} {t(locale, "people")}</p>
+          <ul className="mt-2 grid max-h-[65dvh] content-start gap-1 overflow-y-auto">
             {(list.data?.rows ?? []).map((row) => (
               <li key={row.user_id}>
                 <button
@@ -1452,6 +1498,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
               </li>
             ))}
           </ul>
+          </>
         )}
       </div>
       <div>
@@ -1801,7 +1848,7 @@ function Attendance({ locale }: { locale: Locale }) {
 
   const list = useQuery({
     queryKey: ["htn-workers", q],
-    queryFn: () => listWorkers({ data: { q, includeInactive: true } }),
+    queryFn: () => listWorkers({ data: { q, includeInactive: true, pageSize: 500 } }),
   });
 
   const sites = useQuery({
@@ -1981,7 +2028,9 @@ function Attendance({ locale }: { locale: Locale }) {
         {list.isLoading ? (
           <Skeleton className="mt-4 h-64" />
         ) : (
-          <ul className="mt-3 grid gap-1">
+          <>
+          <p className="mt-2 text-xs text-muted">{list.data?.total ?? 0} {t(locale, "people")}</p>
+          <ul className="mt-2 grid max-h-[65dvh] content-start gap-1 overflow-y-auto">
             {(list.data?.rows ?? []).map((row) => (
               <li key={row.user_id}>
                 <button
@@ -2003,6 +2052,7 @@ function Attendance({ locale }: { locale: Locale }) {
               </li>
             ))}
           </ul>
+          </>
         )}
       </div>
 
