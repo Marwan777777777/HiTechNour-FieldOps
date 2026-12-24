@@ -1,3 +1,4 @@
+import { WorkspaceLoading } from "./workspace-loading";
 import { Sun,Moon, Languages, LogOut, Shield } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -43,9 +44,9 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
 
   const [theme,setTheme]=useState<"dark"|"light">("light")
   useEffect(()=>{try{if((localStorage.getItem('htn_theme')??localStorage.getItem('theme'))==='dark')setTheme('dark')}catch { /* Storage disabled. Keep the session theme. */ }},[])
-  const branding=useQuery({queryKey:['branding',home?.me.user_id],enabled:!!home,queryFn:async()=>{
+  const branding=useQuery({queryKey:['branding',email],queryFn:async()=>{
     const res=await fetch('/api/v1/tenant/config',{cache:"no-store"})
-    if(!res.ok)return null
+    if(!res.ok)throw new Error("BRANDING_UNAVAILABLE")
     const b=await res.json()
     return b.isDefault?null:b as {name:string,logoUrl:string|null,primaryColor:string}
   }}).data
@@ -125,26 +126,8 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
     };
   }, []);
 
-  if (boot.isError) {
-    return (
-      <div className="grid min-h-dvh place-items-center p-6">
-        <Toaster theme={theme} position="top-center" />
-        <div className="max-w-sm text-center">
-          <p className="text-bad">{t(locale, "loadError")}</p>
-          <Button className="mt-4" onClick={() => void boot.refetch()}>
-            {t(locale, "retry")}
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
   if (!home) {
-    return (
-      <div className="grid min-h-dvh place-items-center bg-bg">
-        <div className="size-10 animate-pulse rounded-full border border-line bg-elevated" />
-      </div>
-    );
+    return <WorkspaceLoading locale={locale} branding={branding} error={boot.isError} paused={boot.isPaused} retry={() => { if (boot.isError || boot.isPaused) void boot.refetch(); else window.location.reload(); }} />;
   }
 
   const isAdmin = home.me.role === "admin";
@@ -194,9 +177,7 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
       ) : isAdmin ? (
         <Suspense
           fallback={
-            <div className="grid min-h-[40vh] place-items-center">
-              <div className="size-10 animate-pulse rounded-full border border-line bg-elevated" />
-            </div>
+            <WorkspaceLoading locale={locale} branding={branding} compact />
           }
         >
           <AdminApp home={home} locale={locale} onHome={setHome} />
