@@ -1,16 +1,27 @@
-import { useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { Eye, EyeOff, X, Moon, Sun, Building2, ClipboardCheck, UsersRound } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  Moon,
+  Sun,
+  Building2,
+  Globe,
+  UserRound,
+  LockKeyhole,
+  ArrowRight,
+  LoaderCircle,
+} from "lucide-react";
 import { authClient } from "@/lib/auth/client";
-import { type Locale, t } from "@/lib/i18n";
+import { type Locale, type Msg, t } from "@/lib/i18n";
 import { enforceMobileLogin } from "@/lib/server/device-gate";
 import { BrandMark } from "./chrome";
+import "./login.css";
 
 const FACEBOOK_URL = "https://www.facebook.com/HTNTechnologies/";
 const LINKEDIN_URL = "https://eg.linkedin.com/company/hitechnourtechnologies-htn";
 const ABOUT_URL = "https://hitechnour.net/about/";
 const PARTNERS_URL = "https://hitechnour.net/partners/";
-const SITE_URL = "https://hitechnour.net/";
 const LOCALE_KEY = "htn-locale";
 
 function toAuthEmail(username: string) {
@@ -23,395 +34,359 @@ export function LoginScreen() {
   const navigate = useNavigate();
   const usernameId = useId();
   const passwordId = useId();
-  const aboutTitleId = useId();
   const [locale, setLocale] = useState<Locale>("en");
-  const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [branding, setBranding] = useState<{
+  const [theme, setTheme] = useState<"light" | "dark" | null>(null);
+  const [tenant, setTenant] = useState<{
     name: string;
-    logoUrl: string | null;
+    logoUrl?: string;
     primaryColor: string;
-    isDefault: boolean;
   } | null>(null);
-  const [mode, setMode] = useState<"in" | "up">("in");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
+  const [show, setShow] = useState(false);
+  const [help, setHelp] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [forgotHint, setForgotHint] = useState(false);
-  const [aboutOpen, setAboutOpen] = useState(false);
-
+  const [error, setError] = useState<Msg | null>(null);
+  const [hidden, setHidden] = useState(false);
+  const [keyboard, setKeyboard] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const submitting = useRef(false);
+  const password = useRef<HTMLInputElement>(null);
+  const ar = locale === "ar",
+    dark = theme === "dark";
+  const hintId = useId(),
+    errorId = useId();
   useEffect(() => {
+    let night = false;
     try {
-      const stored = localStorage.getItem(LOCALE_KEY) ?? localStorage.getItem("htn_locale");
-      if (stored === "ar" || stored === "en") setLocale(stored);
-      if ((localStorage.getItem("htn_theme") ?? localStorage.getItem("theme")) === "dark")
-        setTheme("dark");
+      night = (localStorage.getItem("htn_theme") ?? localStorage.getItem("theme")) === "dark";
+      if ((localStorage.getItem("htn_locale") ?? localStorage.getItem(LOCALE_KEY)) === "ar")
+        setLocale("ar");
     } catch {
-      /* Use defaults if storage is unavailable. */
+      /* Use the light default. */
     }
-    const controller = new AbortController();
-    fetch("/api/v1/tenant/config" + window.location.search, {
-      signal: controller.signal,
+    setTheme(night ? "dark" : "light");
+    const params = new URLSearchParams(location.search);
+    if (params.get("session") === "expired") setError("authExpired");
+    const abort = new AbortController();
+    const slug = params.get("slug");
+    fetch("/api/v1/tenant/config" + (slug ? "?slug=" + encodeURIComponent(slug) : ""), {
+      signal: abort.signal,
       cache: "no-store",
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && !data.isDefault) setBranding(data);
+        if (data && !data.isDefault) setTenant(data);
       })
       .catch(() => undefined);
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    if (!aboutOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAboutOpen(false);
+    const viewport = window.visualViewport;
+    // Wait for the viewport to recover before expanding the map. A field
+    // blur can otherwise move the submit button between touch down and click.
+    let height = window.innerHeight;
+    let width = window.innerWidth;
+    let collapsed = false;
+    function resize() {
+      if (viewport && viewport.scale !== 1) return;
+      const field = document.activeElement;
+      const available = viewport?.height ?? window.innerHeight;
+      if (width !== window.innerWidth) {
+        width = window.innerWidth;
+        height = window.innerHeight;
+        collapsed = false;
+      }
+      if (!collapsed && !(field instanceof HTMLInputElement)) height = window.innerHeight;
+      collapsed = height - available > 110 && (collapsed || field instanceof HTMLInputElement);
+      setKeyboard(collapsed);
+      if (
+        collapsed &&
+        field instanceof HTMLInputElement &&
+        field.getBoundingClientRect().bottom > available + (viewport?.offsetTop ?? 0)
+      ) {
+        field.scrollIntoView({ block: "center" });
+      }
+    }
+    function visibility() {
+      setHidden(document.hidden);
+    }
+    visibility();
+    viewport?.addEventListener("resize", resize);
+    window.addEventListener("resize", resize);
+    document.addEventListener("focusin", resize);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      abort.abort();
+      viewport?.removeEventListener("resize", resize);
+      window.removeEventListener("resize", resize);
+      document.removeEventListener("focusin", resize);
+      document.removeEventListener("visibilitychange", visibility);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [aboutOpen]);
-
-  function setAndStoreLocale(next: Locale) {
-    setLocale(next);
+  }, []);
+  useEffect(() => {
+    if (!theme) return;
+    const root = document.documentElement;
+    root.lang = locale;
+    root.dir = ar ? "rtl" : "ltr";
+    root.dataset.theme = theme;
+    document
+      .querySelector("meta[name=theme-color]")
+      ?.setAttribute("content", dark ? "#080d14" : "#ffffff");
+  }, [locale, theme, ar, dark]);
+  function toggle(language: boolean) {
+    const next = ar ? "en" : "ar",
+      mode = dark ? "light" : "dark";
+    if (language) setLocale(next);
+    else {
+      setMissing(false);
+      setTheme(mode);
+    }
     try {
-      window.localStorage.setItem(LOCALE_KEY, next);
-      window.localStorage.setItem("htn_locale", next);
+      if (language) {
+        localStorage.setItem(LOCALE_KEY, next);
+        localStorage.setItem("htn_locale", next);
+      } else localStorage.setItem("htn_theme", mode);
     } catch {
-      /* Keep the selection for this session. */
+      /* Session only. */
     }
   }
-
-  async function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submitting.current) return;
+    const form = new FormData(e.currentTarget);
+    const username = String(form.get("username") ?? "").trim(),
+      value = String(form.get("password") ?? "");
+    if (!username || !value || value.length < 8) {
+      setError(!username || !value ? "authRequired" : "authShort");
+      if (!username) document.getElementById(usernameId)?.focus();
+      else password.current?.focus();
+      return;
+    }
+    submitting.current = true;
     setBusy(true);
-    setError("");
-    const email = toAuthEmail(username);
-    const name = username.trim().split("@")[0] || email.split("@")[0];
+    setError(null);
     try {
-      if (mode === "up") {
-        const res = await authClient.signUp.email({ email, password, name });
-        if (res.error) throw new Error(t(locale, "couldNotCreate"));
-      } else {
-        const res = await authClient.signIn.email({ email, password });
-        if (res.error) {
-          const msg = String(res.error.message ?? "");
-          if (msg.includes("LOCKED_OUT")) throw new Error(t(locale, "lockedOut"));
-          throw new Error(t(locale, "incorrectCreds"));
-        }
-        try {
-          await enforceMobileLogin();
-        } catch {
-          await authClient.signOut();
-          throw new Error(t(locale, "mobileOnly"));
-        }
+      const res = await authClient.signIn.email({ email: toAuthEmail(username), password: value });
+      if (res.error) {
+        const { status, message, code } = res.error;
+        setError(
+          status === 429 || message?.includes("LOCKED_OUT") || code === "LOCKED_OUT"
+            ? "lockedOut"
+            : code === "SESSION_EXPIRED"
+              ? "authExpired"
+              : status >= 500
+                ? "authServer"
+                : !status
+                  ? "authNetwork"
+                  : "incorrectCreds",
+        );
+        return;
+      }
+      try {
+        await enforceMobileLogin();
+      } catch (err) {
+        await authClient.signOut();
+        const message = err instanceof Error ? err.message : "";
+        setError(
+          message.includes("MOBILE_ONLY")
+            ? "mobileOnly"
+            : message.includes("Unauthorized")
+              ? "authExpired"
+              : err instanceof TypeError || !navigator.onLine
+                ? "authNetwork"
+                : "authServer",
+        );
+        return;
       }
       await navigate({ to: "/" });
     } catch (err) {
-      const raw = err instanceof Error ? err.message : "";
       setError(
-        raw.includes("LOCKED_OUT") ? t(locale, "lockedOut") : raw || t(locale, "incorrectCreds"),
+        err instanceof Error && err.message.includes("LOCKED_OUT")
+          ? "lockedOut"
+          : err instanceof TypeError || !navigator.onLine
+            ? "authNetwork"
+            : "authServer",
       );
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
-
-  useEffect(() => {
-    document.documentElement.lang = locale;
-    document.documentElement.dir = locale === "ar" ? "rtl" : "ltr";
-    document.documentElement.dataset.theme = theme;
-  }, [locale, theme]);
-  const rtl = locale === "ar";
-  const brandName = branding?.name || "HiTechNour";
-  const brandColor =
-    branding && /^#[0-9a-f]{6}$/i.test(branding.primaryColor) ? branding.primaryColor : "#2563eb";
-  const logo = branding?.logoUrl ? (
-    <img src={branding.logoUrl} alt="" className="login-logo-mark" />
-  ) : branding ? (
-    <Building2 aria-hidden="true" className="login-logo-mark login-generic-mark" />
-  ) : (
-    <BrandMark alt="" className="login-logo-mark" />
-  );
-
+  const color = tenant?.primaryColor;
+  let style: CSSProperties | undefined;
+  if (color && /^#[0-9a-f]{6}$/i.test(color)) {
+    const rgb = [1, 3, 5]
+      .map((i) => parseInt(color.slice(i, i + 2), 16) / 255)
+      .map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+    const luminance = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+    // Keep the default action if the brand cannot support both link and button text.
+    if (dark ? luminance > 0.25 : luminance < 0.18)
+      style = { "--identity": color } as CSSProperties;
+  }
+  const art = dark ? "night" : "day";
   return (
     <main
       id="login-screen"
+      className="auth"
       lang={locale}
-      dir={rtl ? "rtl" : "ltr"}
-      style={{ "--login-brand": brandColor } as CSSProperties}
+      dir={ar ? "rtl" : "ltr"}
+      style={style}
+      data-keyboard={keyboard}
+      data-paused={hidden}
+      data-night={dark}
     >
-      <div className="login-shell">
-        <aside className="login-visual" aria-hidden="true">
-          <div className="login-brand-lockup">
-            {logo}
-            <span>
-              {brandName}
-              <small>FieldOps</small>
-            </span>
-          </div>
-          <div className="login-visual-copy">
-            <span className="eyebrow">{rtl ? "إدارة العمليات الميدانية" : "FIELD OPERATIONS"}</span>
-            <h2>{rtl ? "مواقعك وفريقك في مساحة واحدة." : "Your sites and teams, together."}</h2>
-            <p>
-              {rtl
-                ? "تابع أعمال الموقع والحضور والتقارير اليومية بوضوح من أي مكان."
-                : "Stay connected to your sites, people and daily work in one clear workspace."}
-            </p>
-            <ul className="login-features">
-              <li>
-                <Building2 size={18} />
-                {rtl ? "متابعة المواقع" : "Site visibility"}
-              </li>
-              <li>
-                <UsersRound size={18} />
-                {rtl ? "إدارة فرق العمل" : "Workforce coordination"}
-              </li>
-              <li>
-                <ClipboardCheck size={18} />
-                {rtl ? "التقارير اليومية" : "Daily reporting"}
-              </li>
-            </ul>
-          </div>
-        </aside>
-
-        <section className="login-panel">
-          <div className="login-panel-top">
-            <div className="login-mobile-brand">
-              {logo}
-              <span className="login-brand-name">
-                {brandName}
-                <small>FieldOps</small>
-              </span>
-            </div>
-            <div className="login-controls">
-              <button
-                type="button"
-                className="theme-toggle"
-                aria-label={rtl ? "تغيير المظهر" : "Toggle theme"}
-                onClick={() => {
-                  const next = theme === "light" ? "dark" : "light";
-                  setTheme(next);
-                  try {
-                    localStorage.setItem("htn_theme", next);
-                  } catch {
-                    /* Session theme remains active. */
-                  }
-                }}
-              >
-                {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
-              </button>
-              <div className="lang-toggle" role="group" aria-label={t(locale, "switchLang")}>
-                <button
-                  type="button"
-                  className={locale === "ar" ? "is-active" : undefined}
-                  aria-pressed={locale === "ar"}
-                  onClick={() => setAndStoreLocale("ar")}
-                >
-                  ع
-                </button>
-                <button
-                  type="button"
-                  className={locale === "en" ? "is-active" : undefined}
-                  aria-pressed={locale === "en"}
-                  onClick={() => setAndStoreLocale("en")}
-                >
-                  EN
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="login-heading">
-            <h1>{mode === "in" ? t(locale, "signIn") : t(locale, "signUp")}</h1>
-            <p>{mode === "in" ? t(locale, "secureSignIn") : t(locale, "firstAdminHint")}</p>
-          </div>
-
-          <form className="login-form" onSubmit={onSubmit} autoComplete="on">
-            <label htmlFor={usernameId}>
-              {t(locale, "username")}
-              <input
-                id={usernameId}
-                type="text"
-                name="username"
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                suppressHydrationWarning
-              />
-            </label>
-            <label htmlFor={passwordId}>
-              {t(locale, "password")}
-              <span className="password-wrap">
-                <input
-                  id={passwordId}
-                  type={showPassword ? "text" : "password"}
-                  name="password"
-                  required
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete={mode === "up" ? "new-password" : "current-password"}
-                  suppressHydrationWarning
-                />
-                <button
-                  type="button"
-                  className="icon-button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={t(locale, showPassword ? "hidePassword" : "showPassword")}
-                  title={t(locale, showPassword ? "hidePassword" : "showPassword")}
-                >
-                  <span className="icon-swap">
-                    <Eye
-                      className={showPassword ? "icon-off" : "icon-on"}
-                      size={16}
-                      strokeWidth={1.75}
-                    />
-                    <EyeOff
-                      className={showPassword ? "icon-on" : "icon-off"}
-                      size={16}
-                      strokeWidth={1.75}
-                    />
-                  </span>
-                </button>
-              </span>
-            </label>
-
-            {mode === "in" ? (
-              <div className="login-meta-row">
-                <button type="button" className="forgot-link" onClick={() => setForgotHint(true)}>
-                  {t(locale, "forgot")}
-                </button>
-              </div>
-            ) : null}
-
-            {forgotHint ? <p className="login-hint">{t(locale, "forgotHint")}</p> : null}
-            {error ? (
-              <p className="login-error" role="alert">
-                {error}
-              </p>
-            ) : null}
-
-            <button type="submit" className="primary-button" disabled={busy}>
-              {busy ? "…" : mode === "in" ? t(locale, "signInCta") : t(locale, "signUp")}
-            </button>
-          </form>
-
-          {!branding && (
-            <>
-              <div className="login-social-links" aria-label="HiTechNour social media">
-                <a
-                  className="social-link"
-                  href={FACEBOOK_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={t(locale, "facebook")}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M13.5 21v-8h2.7l.4-3h-3.1V8.1c0-.9.3-1.6 1.7-1.6h1.7V3.8c-.3 0-1.3-.1-2.4-.1-2.4 0-4.1 1.5-4.1 4.2V10H7.7v3h2.7v8h3.1Z" />
-                  </svg>
-                </a>
-                <a
-                  className="social-link"
-                  href={LINKEDIN_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={t(locale, "linkedin")}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M6.1 8.1H3V21h3.1V8.1ZM4.5 3A1.9 1.9 0 1 0 4.5 6.8 1.9 1.9 0 0 0 4.5 3ZM21 13.6c0-3.9-2.1-5.7-4.9-5.7-2.3 0-3.3 1.3-3.9 2.1V8.1H9.1V21h3.1v-6.4c0-1.7.3-3.3 2.4-3.3 2 0 2 1.9 2 3.4V21H21v-7.4Z" />
-                  </svg>
-                </a>
-              </div>
-
-              <div className="login-company-links" aria-label="HiTechNour company links">
-                <button type="button" className="company-link" onClick={() => setAboutOpen(true)}>
-                  {t(locale, "about")}
-                </button>
-                <span className="company-link-separator" aria-hidden="true" />
-                <a
-                  className="company-link"
-                  href={PARTNERS_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {t(locale, "partners")}
-                </a>
-              </div>
-            </>
+      <header className="auth-bar">
+        <div className="auth-brand">
+          {tenant?.logoUrl ? (
+            <img alt="" src={tenant.logoUrl} />
+          ) : tenant ? (
+            <Building2 aria-hidden />
+          ) : (
+            <BrandMark alt="" />
           )}
-
-          <button
-            type="button"
-            className="login-switch"
-            onClick={() => {
-              setMode(mode === "in" ? "up" : "in");
-              setError("");
-              setForgotHint(false);
-            }}
-          >
-            {mode === "in" ? t(locale, "needAccount") : t(locale, "haveAccount")}
-          </button>
-
-          <div className="login-footer">
-            <span>{branding ? brandName + " · FieldOps" : "HiTechNour · FieldOps"}</span>
-            <span>{t(locale, "secureAccess")}</span>
+          <div>
+            <strong dir="ltr">FieldOps</strong>
+            <bdi>{tenant?.name ?? "HiTechNour"}</bdi>
           </div>
-        </section>
-      </div>
-
-      {aboutOpen ? (
-        <div
-          className="company-about-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={aboutTitleId}
-        >
+        </div>
+        <div className="auth-tools">
+          <button type="button" lang={ar ? "en" : "ar"} onClick={() => toggle(true)}>
+            <Globe size={19} aria-hidden />
+            {ar ? "English" : "العربية"}
+          </button>
           <button
             type="button"
-            className="company-about-backdrop"
-            aria-label={t(locale, "close")}
-            onClick={() => setAboutOpen(false)}
-          />
-          <section className="company-about-card">
+            aria-label={t(locale, dark ? "useLight" : "useDark")}
+            onClick={() => toggle(false)}
+          >
+            {dark ? <Sun /> : <Moon />}
+          </button>
+        </div>
+      </header>
+      <div className="auth-map" aria-hidden="true">
+        <div className="auth-scene" dir="ltr">
+          {theme && !missing && (
+            <picture key={art}>
+              <source media="(max-width: 899px)" srcSet={"/auth/" + art + "-phone.webp"} />
+              <img
+                decoding="async"
+                alt=""
+                src={"/auth/" + art + ".webp"}
+                onError={() => setMissing(true)}
+              />
+            </picture>
+          )}
+          <svg viewBox="0 0 887 887" className="auth-signal">
+            <path
+              d="M26 775 L137 710 Q155 699 151 681 Q147 665 167 653 L236 614 Q249 606 265 611 L350 646 Q368 654 384 645 L454 604 Q466 598 466 568"
+              fill="none"
+              stroke="white"
+              strokeWidth="5"
+              strokeLinecap="round"
+              pathLength="100"
+            />
+            <circle cx="466" cy="568" r="17" fill="none" stroke="#00e7f6" strokeWidth="2" />
+          </svg>
+        </div>
+      </div>
+      <section className="auth-panel" aria-labelledby="welcome">
+        <form onSubmit={onSubmit} autoComplete="on" noValidate onInput={() => setError(null)}>
+          <h1 id="welcome">{t(locale, "welcomeBack")}</h1>
+          <p className="auth-intro">{t(locale, "workspaceSignIn")}</p>
+          <label htmlFor={usernameId}>{t(locale, "username")}</label>
+          <div className="auth-input">
+            <UserRound aria-hidden />
+            <input
+              id={usernameId}
+              name="username"
+              dir="auto"
+              type="text"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              required
+              enterKeyHint="next"
+              aria-describedby={error ? errorId : undefined}
+            />
+          </div>
+          <div className="auth-password">
+            <label htmlFor={passwordId}>{t(locale, "password")}</label>
             <button
               type="button"
-              className="company-about-close"
-              onClick={() => setAboutOpen(false)}
-              aria-label={t(locale, "close")}
+              aria-expanded={help}
+              aria-controls={hintId}
+              onClick={() => setHelp(!help)}
             >
-              <X size={16} strokeWidth={1.75} />
+              {t(locale, "forgot")}
             </button>
-            <div className="company-about-brand">
-              <BrandMark />
-              <div>
-                <strong>HiTechNour Technologies</strong>
-                <span>{t(locale, "aboutEstablished")}</span>
-              </div>
-            </div>
-            <span className="company-about-kicker">{t(locale, "aboutKicker")}</span>
-            <h2 id={aboutTitleId}>{t(locale, "aboutTitle")}</h2>
-            <p>{t(locale, "aboutBody")}</p>
-            <div className="company-about-actions">
-              <a
-                className="primary-button"
-                href={SITE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {t(locale, "visitSite")}
-              </a>
-              <a className="text-link" href={ABOUT_URL} target="_blank" rel="noopener noreferrer">
-                {t(locale, "about")}
-              </a>
-            </div>
-          </section>
-        </div>
-      ) : null}
+          </div>
+          <div className="auth-input">
+            <LockKeyhole aria-hidden />
+            <input
+              ref={password}
+              id={passwordId}
+              name="password"
+              dir="auto"
+              type={show ? "text" : "password"}
+              required
+              minLength={8}
+              autoComplete="current-password"
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
+              enterKeyHint="go"
+              aria-describedby={error ? errorId : undefined}
+            />
+            <button
+              type="button"
+              onClick={() => setShow(!show)}
+              aria-label={t(locale, show ? "hidePassword" : "showPassword")}
+            >
+              {show ? <EyeOff /> : <Eye />}
+            </button>
+          </div>
+          <p id={hintId} hidden={!help} className="auth-hint">
+            {t(locale, "forgotHint")}
+          </p>
+          {error && (
+            <p className="auth-error" id={errorId} role="alert">
+              {t(locale, error)}
+            </p>
+          )}
+          <button type="submit" disabled={busy} className="auth-submit" aria-live="polite">
+            {t(locale, busy ? "signingIn" : "loginAction")}
+            {busy ? (
+              <LoaderCircle className="auth-spin" aria-hidden />
+            ) : (
+              <ArrowRight className="auth-arrow" aria-hidden />
+            )}
+          </button>
+          <p className="auth-access">{t(locale, "accessHelp")}</p>
+        </form>
+        {!tenant && (
+          <footer>
+            <a href={ABOUT_URL} target="_blank" rel="noopener noreferrer">
+              {t(locale, "about")}
+            </a>
+            <a href={PARTNERS_URL} target="_blank" rel="noopener noreferrer">
+              {t(locale, "partners")}
+            </a>
+            <a
+              href={FACEBOOK_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={t(locale, "facebook")}
+            >
+              Facebook
+            </a>
+            <a
+              href={LINKEDIN_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={t(locale, "linkedin")}
+            >
+              LinkedIn
+            </a>
+          </footer>
+        )}
+      </section>
     </main>
   );
 }

@@ -72,7 +72,7 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
       msg.includes("ACCOUNT_DEACTIVATED") ||
       msg.includes("Unauthorized")
     ) {
-      void signOut().catch(() => undefined);
+      void signOut(msg.includes("Unauthorized") ? "/?session=expired" : "/").catch(() => undefined);
     }
   }, [boot.error]);
 
