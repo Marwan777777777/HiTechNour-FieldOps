@@ -63,8 +63,8 @@
     "exceljs": "^4.4.0",
     "jose": "6.2.9",
     "kysely": "^0.28.5",
-    "leaflet": "^1.9.4",
     "lucide-react": "^0.510.0",
+    "maplibre-gl": "^6.23.1",
     "nodemailer": "^10.1.2",
     "pg": "^8.16.3",
     "react": "^19.2.0",
@@ -84,7 +84,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.20.0",
-    "@types/leaflet": "^1.9.22",
     "@types/node": "^22.16.5",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.11.10",

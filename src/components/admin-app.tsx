@@ -797,6 +797,7 @@ function Overview({
           sites={map.data?.sites}
           people={map.data?.people}
           legend
+          locale={locale}
           className="h-[28rem] rounded-none border-0"
         />
       </Panel>
@@ -2706,6 +2707,7 @@ function Attendance({ locale }: { locale: Locale }) {
             </div>
             <OpsMap
               className="h-72"
+              locale={locale}
               people={[
                 {
                   user_id: "punch",
@@ -3017,6 +3019,7 @@ function SiteForm({
       <p className="text-xs text-faint">{t(locale, "tapMap")}</p>
       {Number.isFinite(latN) && Number.isFinite(lngN) ? (
         <OpsMap
+          locale={locale}
           sites={[
             {
               id: initial.id || 0,

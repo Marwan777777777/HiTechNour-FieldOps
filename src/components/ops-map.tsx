@@ -1,4 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import { type Locale, t } from "@/lib/i18n";
+import {
+  buildSitesGeofenceGeoJson,
+  buildWorkerPointGeoJson,
+  computeLngLatBounds,
+  createEmptyFallbackStyle,
+  isWebGlSupported,
+  localizeMapStyle,
+  type MapTheme,
+  resolveMapStyleUrl,
+} from "@/lib/map-geometry";
 import { cn } from "@/lib/utils";
 
 export type MapSite = {
@@ -28,25 +39,42 @@ type Props = {
   onPick?: (c: { lat: number; lng: number }) => void;
   className?: string;
   legend?: boolean;
+  locale?: Locale;
 };
 
-async function loadLeaflet() {
-  const mod = await import("leaflet");
-  const candidate = (mod.default ?? mod) as Partial<typeof import("leaflet")>;
-  if (typeof candidate.map === "function") return candidate as typeof import("leaflet");
-  const winL = (globalThis as unknown as { L?: typeof import("leaflet") }).L;
-  if (winL && typeof winL.map === "function") return winL;
-  throw new Error("Leaflet failed to load");
+const GEOFENCE_SOURCE_ID = "htn-geofences";
+const GEOFENCE_FILL_LAYER_ID = "htn-geofences-fill";
+const GEOFENCE_LINE_LAYER_ID = "htn-geofences-line";
+const WORKER_SOURCE_ID = "htn-worker-point";
+const WORKER_CIRCLE_LAYER_ID = "htn-worker-point-circle";
+const DEFAULT_CENTER: [number, number] = [31.2357, 30.0444];
+const STYLE_FETCH_TIMEOUT_MS = 6000;
+
+type MapLibreModule = typeof import("maplibre-gl");
+
+async function loadMapLibre(): Promise<MapLibreModule | null> {
+  if (import.meta.env.SSR) return null;
+  const [mod, workerUrlMod] = await Promise.all([
+    import("maplibre-gl"),
+    import("maplibre-gl/dist/maplibre-gl-worker.mjs?url"),
+    import("maplibre-gl/dist/maplibre-gl.css"),
+  ]);
+  if (workerUrlMod.default) {
+    mod.setWorkerUrl(workerUrlMod.default);
+  }
+  return mod;
 }
 
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (ch) => {
-    if (ch === "&") return "\u0026amp;";
-    if (ch === "<") return "\u0026lt;";
-    if (ch === ">") return "\u0026gt;";
-    if (ch === '"') return "\u0026quot;";
-    return "\u0026#39;";
-  });
+function readDocumentTheme(): MapTheme {
+  if (typeof document === "undefined") return "dark";
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
+function readDocumentLocale(): Locale {
+  if (typeof document === "undefined") return "en";
+  return document.documentElement.lang === "ar" || document.documentElement.dir === "rtl"
+    ? "ar"
+    : "en";
 }
 
 function initials(name: string) {
@@ -56,11 +84,57 @@ function initials(name: string) {
   return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
 }
 
-function formatSeen(iso?: string) {
+function formatSeen(iso?: string, locale: Locale = "en") {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" });
+  return d.toLocaleString(locale === "ar" ? "ar-EG" : undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "numeric",
+    month: "short",
+  });
+}
+
+async function fetchLocalizedStyle(
+  styleUrl: string,
+  locale: Locale,
+  signal: AbortSignal,
+): Promise<{ style: import("maplibre-gl").StyleSpecification; fallback: boolean }> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  signal.addEventListener("abort", onParentAbort, { once: true });
+  const timer = window.setTimeout(() => controller.abort(), STYLE_FETCH_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(styleUrl, { signal: controller.signal });
+    if (!res.ok) {
+      return {
+        style: createEmptyFallbackStyle() as unknown as import("maplibre-gl").StyleSpecification,
+        fallback: true,
+      };
+    }
+    const json = (await res.json()) as Record<string, unknown>;
+    if (!json || typeof json !== "object" || !Array.isArray(json.layers)) {
+      return {
+        style: createEmptyFallbackStyle() as unknown as import("maplibre-gl").StyleSpecification,
+        fallback: true,
+      };
+    }
+    const localized = localizeMapStyle(json, locale);
+    return {
+      style: localized as unknown as import("maplibre-gl").StyleSpecification,
+      fallback: false,
+    };
+  } catch {
+    return {
+      style: createEmptyFallbackStyle() as unknown as import("maplibre-gl").StyleSpecification,
+      fallback: true,
+    };
+  } finally {
+    window.clearTimeout(timer);
+    signal.removeEventListener("abort", onParentAbort);
+  }
 }
 
 export function OpsMap({
@@ -71,139 +145,423 @@ export function OpsMap({
   onPick,
   className,
   legend,
+  locale,
 }: Props) {
+  const effectiveLocale = locale ?? readDocumentLocale();
+  const [theme, setTheme] = useState<MapTheme>(() => readDocumentTheme());
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
+  const [tilesUnavailable, setTilesUnavailable] = useState(false);
+  const [styleReadyCount, setStyleReadyCount] = useState(0);
+
   const el = useRef<HTMLDivElement>(null);
-  const leafletRef = useRef<typeof import("leaflet") | null>(null);
-  const mapRef = useRef<import("leaflet").Map | null>(null);
-  const layerRef = useRef<import("leaflet").LayerGroup | null>(null);
+  const mlRef = useRef<MapLibreModule | null>(null);
+  const mapRef = useRef<import("maplibre-gl").Map | null>(null);
+  const markersRef = useRef<import("maplibre-gl").Marker[]>([]);
+  const popupRef = useRef<import("maplibre-gl").Popup | null>(null);
   const onPickRef = useRef(onPick);
   const userMoved = useRef(false);
-  const [ready, setReady] = useState(false);
+  const loadedStyleKeyRef = useRef<string>("");
+  const styleLoadedRef = useRef(false);
   onPickRef.current = onPick;
 
+  const styleUrl = resolveMapStyleUrl({ theme });
+  const styleKey = `${styleUrl}::${effectiveLocale}`;
+
+  // Track light/dark document theme changes so basemap switches smoothly.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    setTheme(readDocumentTheme());
+    const observer = new MutationObserver(() => {
+      setTheme(readDocumentTheme());
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  // Initialize MapLibre lazily on the client; gracefully fall back if WebGL is unavailable.
   useEffect(() => {
     if (!el.current) return;
+    if (!isWebGlSupported()) {
+      setWebglUnavailable(true);
+      return;
+    }
+    setWebglUnavailable(false);
+
     let cancelled = false;
     let rafId: number | null = null;
-    let clickHandler: ((e: import("leaflet").LeafletMouseEvent) => void) | null = null;
-    let dragHandler: (() => void) | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    const abortController = new AbortController();
+    let canvasEl: HTMLCanvasElement | null = null;
+
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      if (!cancelled) setWebglUnavailable(true);
+    };
+
     void (async () => {
-      await import("leaflet/dist/leaflet.css");
-      const L = await loadLeaflet();
-      if (cancelled || !el.current || !el.current.isConnected || mapRef.current) return;
-      leafletRef.current = L;
-      const map = L.map(el.current, {
-        zoomControl: true,
-        attributionControl: true,
-        scrollWheelZoom: true,
-      });
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: "&copy; OpenStreetMap",
-        maxZoom: 19,
-      }).addTo(map);
-      map.setView([30.0444, 31.2357], 10);
-      layerRef.current = L.layerGroup().addTo(map);
+      const ml = await loadMapLibre();
+      if (!ml || cancelled || !el.current || !el.current.isConnected || mapRef.current) return;
+      mlRef.current = ml;
+
+      const initial = await fetchLocalizedStyle(styleUrl, effectiveLocale, abortController.signal);
+      if (cancelled || !el.current || !el.current.isConnected) return;
+      setTilesUnavailable(initial.fallback);
+      loadedStyleKeyRef.current = styleKey;
+
+      let map: import("maplibre-gl").Map;
+      try {
+        map = new ml.Map({
+          container: el.current,
+          style: initial.style,
+          center: DEFAULT_CENTER,
+          zoom: 10,
+          attributionControl: false,
+          dragRotate: false,
+          pitchWithRotate: false,
+        });
+      } catch {
+        if (!cancelled) setWebglUnavailable(true);
+        return;
+      }
+
       mapRef.current = map;
-      dragHandler = () => {
-        userMoved.current = true;
-      };
-      map.on("dragstart", dragHandler);
-      map.on("zoomstart", dragHandler);
-      setReady(true);
-      rafId = requestAnimationFrame(() => {
-        if (!cancelled && mapRef.current === map && map.getContainer()?.isConnected) {
-          map.invalidateSize();
+      const isRtl = effectiveLocale === "ar";
+      map.addControl(new ml.NavigationControl({ showCompass: false }), isRtl ? "top-left" : "top-right");
+      map.addControl(
+        new ml.AttributionControl({ compact: false }),
+        isRtl ? "bottom-left" : "bottom-right",
+      );
+
+      canvasEl = map.getCanvas();
+      canvasEl.addEventListener("webglcontextlost", onContextLost);
+
+      map.on("dragstart", (ev) => {
+        if (ev.originalEvent) userMoved.current = true;
+      });
+      map.on("zoomstart", (ev) => {
+        if (ev.originalEvent) userMoved.current = true;
+      });
+      map.on("click", (ev) => {
+        if (pickable) {
+          onPickRef.current?.({ lat: ev.lngLat.lat, lng: ev.lngLat.lng });
         }
       });
-      clickHandler = (e) => onPickRef.current?.({ lat: e.latlng.lat, lng: e.latlng.lng });
-      if (pickable) map.on("click", clickHandler);
+      map.on("style.load", () => {
+        if (!cancelled) {
+          styleLoadedRef.current = true;
+          setStyleReadyCount((c) => c + 1);
+        }
+      });
+      map.on("error", (ev) => {
+        if (cancelled) return;
+        const errMsg = String(ev?.error?.message ?? "");
+        if (/webgl/i.test(errMsg)) {
+          setWebglUnavailable(true);
+          return;
+        }
+        // Tile or style network errors never block attendance or overlays.
+        setTilesUnavailable(true);
+      });
+
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => {
+          if (rafId !== null) cancelAnimationFrame(rafId);
+          rafId = requestAnimationFrame(() => {
+            if (!cancelled && mapRef.current === map) {
+              map.resize();
+            }
+          });
+        });
+        resizeObserver.observe(el.current);
+      }
+
+      rafId = requestAnimationFrame(() => {
+        if (!cancelled && mapRef.current === map) {
+          map.resize();
+        }
+      });
     })();
+
     return () => {
       cancelled = true;
+      abortController.abort();
       if (rafId !== null) cancelAnimationFrame(rafId);
-      if (clickHandler) mapRef.current?.off("click", clickHandler);
-      if (dragHandler) {
-        mapRef.current?.off("dragstart", dragHandler);
-        mapRef.current?.off("zoomstart", dragHandler);
-      }
-      mapRef.current?.stop();
+      resizeObserver?.disconnect();
+      if (canvasEl) canvasEl.removeEventListener("webglcontextlost", onContextLost);
+      popupRef.current?.remove();
+      popupRef.current = null;
+      for (const m of markersRef.current) m.remove();
+      markersRef.current = [];
       mapRef.current?.remove();
       mapRef.current = null;
-      layerRef.current = null;
       userMoved.current = false;
-      setReady(false);
+      loadedStyleKeyRef.current = "";
+      styleLoadedRef.current = false;
     };
-  }, [pickable]);
+    // Re-initialize only when `pickable` or `effectiveLocale` changes (control corners depend on RTL).
+    // Theme changes update the style in place in the effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickable, effectiveLocale]);
 
+  // Swap basemap style cleanly if light/dark theme changes while mounted.
   useEffect(() => {
     const map = mapRef.current;
-    const layers = layerRef.current;
-    const L = leafletRef.current;
-    if (!ready || !map || !layers || !L || !map.getContainer()?.isConnected) return;
+    if (!map || webglUnavailable) return;
+    if (loadedStyleKeyRef.current === styleKey) return;
 
-    layers.clearLayers();
-    const bounds: import("leaflet").LatLngExpression[] = [];
+    const controller = new AbortController();
+    loadedStyleKeyRef.current = styleKey;
+    void fetchLocalizedStyle(styleUrl, effectiveLocale, controller.signal).then((next) => {
+      if (controller.signal.aborted || mapRef.current !== map) return;
+      setTilesUnavailable(next.fallback);
+      styleLoadedRef.current = false;
+      map.setStyle(next.style);
+    });
+    return () => controller.abort();
+  }, [styleKey, styleUrl, effectiveLocale, webglUnavailable]);
+
+  // Sync geofence polygons, worker GPS point, site/people DOM markers, and camera bounds.
+  useEffect(() => {
+    const map = mapRef.current;
+    const ml = mlRef.current;
+    if (!map || !ml || webglUnavailable || styleReadyCount === 0 || !styleLoadedRef.current) return;
+
+    const geofenceData = buildSitesGeofenceGeoJson(sites);
+    const workerData = buildWorkerPointGeoJson(worker);
+
+    const existingGeo = map.getSource(GEOFENCE_SOURCE_ID) as
+      | import("maplibre-gl").GeoJSONSource
+      | undefined;
+    if (existingGeo) {
+      existingGeo.setData(geofenceData);
+    } else {
+      map.addSource(GEOFENCE_SOURCE_ID, { type: "geojson", data: geofenceData });
+      map.addLayer({
+        id: GEOFENCE_FILL_LAYER_ID,
+        type: "fill",
+        source: GEOFENCE_SOURCE_ID,
+        paint: {
+          "fill-color": "#54d7e7",
+          "fill-opacity": 0.16,
+        },
+      });
+      map.addLayer({
+        id: GEOFENCE_LINE_LAYER_ID,
+        type: "line",
+        source: GEOFENCE_SOURCE_ID,
+        paint: {
+          "line-color": "#54d7e7",
+          "line-width": 2,
+          "line-opacity": 0.92,
+        },
+      });
+    }
+
+    const existingWorker = map.getSource(WORKER_SOURCE_ID) as
+      | import("maplibre-gl").GeoJSONSource
+      | undefined;
+    if (existingWorker) {
+      existingWorker.setData(workerData);
+    } else {
+      map.addSource(WORKER_SOURCE_ID, { type: "geojson", data: workerData });
+      map.addLayer({
+        id: WORKER_CIRCLE_LAYER_ID,
+        type: "circle",
+        source: WORKER_SOURCE_ID,
+        paint: {
+          "circle-radius": 7,
+          "circle-color": "#4a8ff0",
+          "circle-stroke-color": "#e8edf5",
+          "circle-stroke-width": 2,
+        },
+      });
+    }
+
+    // Rebuild lightweight DOM markers cleanly.
+    popupRef.current?.remove();
+    popupRef.current = null;
+    for (const m of markersRef.current) m.remove();
+    markersRef.current = [];
+
+    const showPopup = (lngLat: [number, number], text: string) => {
+      popupRef.current?.remove();
+      popupRef.current = new ml.Popup({
+        closeButton: false,
+        closeOnClick: false,
+        offset: 14,
+        className: "htn-map-popup",
+      })
+        .setLngLat(lngLat)
+        .setText(text)
+        .addTo(map);
+    };
+    const hidePopup = () => {
+      popupRef.current?.remove();
+      popupRef.current = null;
+    };
+
+    const boundsPoints: { lat: number; lng: number }[] = [];
 
     for (const s of sites) {
-      L.circle([s.lat, s.lng], {
-        radius: s.radius_meters,
-        color: "#54d7e7",
-        weight: 2,
-        fillColor: "#54d7e7",
-        fillOpacity: 0.16,
-      }).addTo(layers);
-      const icon = L.divIcon({
-        className: "htn-site-marker",
-        html: `<div class="htn-site-dot"></div><span class="htn-site-label">${escapeHtml(s.name)}</span>`,
-        iconSize: [180, 28],
-        iconAnchor: [10, 14],
-      });
-      L.marker([s.lat, s.lng], { icon, zIndexOffset: 200 })
-        .bindTooltip(`${s.name} · ${s.radius_meters}m`, { direction: "top" })
-        .addTo(layers);
-      bounds.push([s.lat, s.lng]);
+      if (!Number.isFinite(s.lat) || !Number.isFinite(s.lng)) continue;
+      const tip = `${s.name} · ${s.radius_meters}m`;
+      const wrapper = document.createElement("div");
+      wrapper.className = "htn-site-marker";
+      wrapper.style.zIndex = "1";
+      wrapper.title = tip;
+
+      const dot = document.createElement("div");
+      dot.className = "htn-site-dot";
+      const label = document.createElement("span");
+      label.className = "htn-site-label";
+      label.textContent = s.name;
+      wrapper.append(dot, label);
+
+      wrapper.addEventListener("mouseenter", () => showPopup([s.lng, s.lat], tip));
+      wrapper.addEventListener("mouseleave", hidePopup);
+
+      const isRtl = effectiveLocale === "ar";
+      const marker = new ml.Marker({
+        element: wrapper,
+        anchor: isRtl ? "right" : "left",
+        offset: isRtl ? [8, 0] : [-8, 0],
+      })
+        .setLngLat([s.lng, s.lat])
+        .addTo(map);
+      markersRef.current.push(marker);
+      boundsPoints.push({ lat: s.lat, lng: s.lng });
     }
 
     for (const p of people) {
+      if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng)) continue;
       const on = Boolean(p.on_site);
-      const seen = formatSeen(p.created_at);
-      const icon = L.divIcon({
-        className: "htn-worker-marker",
-        html: `<div class="htn-worker-dot ${on ? "is-on" : "is-last"}">${escapeHtml(initials(p.full_name))}</div>`,
-        iconSize: [30, 30],
-        iconAnchor: [15, 15],
-      });
-      const tip = [p.full_name, on ? "On site" : "Last location", p.site_name, seen]
+      const seen = formatSeen(p.created_at, effectiveLocale);
+      const tip = [
+        p.full_name,
+        on ? t(effectiveLocale, "mapOnSite") : t(effectiveLocale, "mapLastLocation"),
+        p.site_name,
+        seen,
+      ]
         .filter(Boolean)
         .join(" · ");
-      L.marker([p.lat, p.lng], { icon, zIndexOffset: on ? 500 : 300 })
-        .bindTooltip(tip, { direction: "top" })
-        .addTo(layers);
-      bounds.push([p.lat, p.lng]);
+
+      const wrapper = document.createElement("div");
+      wrapper.className = "htn-worker-marker";
+      wrapper.style.zIndex = on ? "3" : "2";
+      wrapper.title = tip;
+
+      const dot = document.createElement("div");
+      dot.className = `htn-worker-dot ${on ? "is-on" : "is-last"}`;
+      dot.textContent = initials(p.full_name);
+      wrapper.append(dot);
+
+      wrapper.addEventListener("mouseenter", () => showPopup([p.lng, p.lat], tip));
+      wrapper.addEventListener("mouseleave", hidePopup);
+
+      const marker = new ml.Marker({
+        element: wrapper,
+        anchor: "center",
+      })
+        .setLngLat([p.lng, p.lat])
+        .addTo(map);
+      markersRef.current.push(marker);
+      boundsPoints.push({ lat: p.lat, lng: p.lng });
     }
 
-    if (worker) {
-      L.circleMarker([worker.lat, worker.lng], {
-        radius: 8,
-        color: "#e8edf5",
-        fillColor: "#4a8ff0",
-        fillOpacity: 1,
-        weight: 2,
-      }).addTo(layers);
-      bounds.push([worker.lat, worker.lng]);
+    if (worker && Number.isFinite(worker.lat) && Number.isFinite(worker.lng)) {
+      boundsPoints.push({ lat: worker.lat, lng: worker.lng });
     }
 
-    if (bounds.length && !userMoved.current) {
-      if (bounds.length === 1) map.setView(bounds[0], pickable ? 16 : 13, { animate: false });
-      else map.fitBounds(L.latLngBounds(bounds).pad(0.28), { animate: false });
+    // Also include geofence extents in bounds when showing a single site + worker or multiple sites
+    // so the full circle fits comfortably in view.
+    if (boundsPoints.length && !userMoved.current) {
+      if (boundsPoints.length === 1) {
+        map.jumpTo({
+          center: [boundsPoints[0].lng, boundsPoints[0].lat],
+          zoom: pickable ? 15.5 : 13,
+        });
+      } else {
+        const ringPoints = geofenceData.features.flatMap((f) =>
+          f.geometry.coordinates[0].map(([lng, lat]) => ({ lat, lng })),
+        );
+        const bounds = computeLngLatBounds([...boundsPoints, ...ringPoints]);
+        if (bounds) {
+          map.fitBounds(bounds, { padding: 48, maxZoom: 16, animate: false });
+        }
+      }
     }
-  }, [ready, sites, people, worker, pickable]);
+  }, [styleReadyCount, sites, people, worker, pickable, effectiveLocale, webglUnavailable]);
 
   const onSite = people.filter((p) => p.on_site).length;
 
   return (
-    <div className={cn("ops-map ops-map-osm relative", className)}>
-      <div ref={el} className="absolute inset-0" />
+    <div
+      className={cn("ops-map ops-map-gl relative", pickable && "is-pickable", className)}
+      data-map-engine="maplibre"
+      data-map-fallback={webglUnavailable ? "webgl" : tilesUnavailable ? "tiles" : "none"}
+    >
+      {webglUnavailable ? (
+        <div
+          className="flex h-full w-full flex-col justify-between p-4 text-xs"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="rounded-lg border border-line bg-surface/92 p-3">
+            <p className="font-semibold text-fg">
+              {t(effectiveLocale, "mapWebglUnavailableTitle")}
+            </p>
+            <p className="mt-1 text-muted">{t(effectiveLocale, "mapWebglUnavailableBody")}</p>
+          </div>
+          {sites.length > 0 || people.length > 0 ? (
+            <div className="mt-2 flex flex-wrap gap-1.5 overflow-y-auto">
+              {sites.slice(0, 4).map((s) => (
+                <div
+                  key={s.id}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface/90 px-2 py-1 text-[11px] text-fg"
+                >
+                  <i className="inline-block size-2 rounded-full bg-[#54d7e7]" />
+                  <span className="font-medium">{s.name}</span>
+                  <span dir="ltr" className="font-mono text-muted">
+                    {s.lat.toFixed(4)}, {s.lng.toFixed(4)} · {s.radius_meters}m
+                  </span>
+                </div>
+              ))}
+              {people.slice(0, 3).map((p) => (
+                <div
+                  key={`${p.user_id}-${p.created_at ?? ""}`}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface/90 px-2 py-1 text-[11px] text-fg"
+                >
+                  <i
+                    className={cn(
+                      "inline-block size-2 rounded-full",
+                      p.on_site ? "bg-[#6ee7b7]" : "bg-[#4a8ff0]",
+                    )}
+                  />
+                  <span className="font-medium">{p.full_name}</span>
+                  <span dir="ltr" className="font-mono text-muted">
+                    {p.lat.toFixed(4)}, {p.lng.toFixed(4)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div ref={el} className="absolute inset-0" />
+      )}
+
+      {!webglUnavailable && tilesUnavailable ? (
+        <div
+          className="pointer-events-none absolute top-2.5 start-2.5 z-[4] max-w-[75%] rounded-md border border-line bg-surface/90 px-2.5 py-1 text-[11px] font-medium text-muted shadow-xs"
+          role="status"
+        >
+          {t(effectiveLocale, "mapTilesUnavailable")}
+        </div>
+      ) : null}
+
       {legend ? (
         <div className="htn-map-legend">
           <span>

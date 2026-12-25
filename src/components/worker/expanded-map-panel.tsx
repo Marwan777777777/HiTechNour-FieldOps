@@ -4,11 +4,11 @@ import { type Locale, t } from "@/lib/i18n";
 import type { Site } from "@/lib/server/types";
 
 /**
- * Lazy-mounted Leaflet map panel.
+ * Lazy-mounted MapLibre map panel.
  *
- * - Never mounts OpsMap (and never requests OSM tiles) until `open === true`.
+ * - Never mounts OpsMap (and never loads MapLibre or tiles) until `open === true`.
  * - Renders inside normal document flow with `isolation: isolate; z-index: 0`
- *   so Leaflet panes/controls cannot intercept taps on the fixed `z-40`
+ *   so map canvas/controls cannot intercept taps on the fixed `z-40`
  *   bottom navigation bar while open or closed.
  */
 export function ExpandedMapPanel({
@@ -55,6 +55,7 @@ export function ExpandedMapPanel({
           className="h-60 w-full rounded-none border-0 sm:h-72"
           sites={[site]}
           worker={workerPos}
+          locale={locale}
         />
       </div>
     </div>

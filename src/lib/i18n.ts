@@ -595,6 +595,11 @@ export const dict = {
     reviewAndClose: "Dismiss notice",
     showLocationSteps: "How to allow location",
     hideLocationSteps: "Hide instructions",
+    mapWebglUnavailableTitle: "Interactive map unavailable",
+    mapWebglUnavailableBody: "WebGL is disabled or unsupported on this device. Attendance and coordinate entry continue to work normally.",
+    mapTilesUnavailable: "Map tiles unavailable — showing geofence overlay",
+    mapOnSite: "On site",
+    mapLastLocation: "Last location",
   },
   ar: {
     brand: "هاي تك نور",
@@ -1188,6 +1193,11 @@ export const dict = {
     reviewAndClose: "إغلاق التنبيه",
     showLocationSteps: "طريقة السماح بالموقع",
     hideLocationSteps: "إخفاء الخطوات",
+    mapWebglUnavailableTitle: "الخريطة التفاعلية غير متاحة",
+    mapWebglUnavailableBody: "ميزة WebGL معطّلة أو غير مدعومة على هذا الجهاز. يستمر تسجيل الحضور وإدخال الإحداثيات بشكل طبيعي.",
+    mapTilesUnavailable: "تعذّر تحميل خريطة الشوارع — عرض نطاق الموقع فقط",
+    mapOnSite: "في الموقع",
+    mapLastLocation: "آخر موقع",
   },
 } as const;
 

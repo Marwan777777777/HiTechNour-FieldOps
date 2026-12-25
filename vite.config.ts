@@ -130,10 +130,10 @@ export default defineConfig(({ command, isPreview }) => ({
   },
   resolve: { tsconfigPaths: true },
   ssr: {
-    external: ["web-push", "@electric-sql/pglite", "leaflet", "pg"],
+    external: ["web-push", "@electric-sql/pglite", "pg"],
   },
   optimizeDeps: {
-    exclude: ["web-push", "@electric-sql/pglite", "leaflet"],
+    exclude: ["web-push", "@electric-sql/pglite"],
   },
   plugins: [
     pgliteBootstrapPlugin(),
