@@ -14,6 +14,7 @@ import { AlertsBell } from "./alerts-bell";
 import { BiometricGate } from "./biometric-gate";
 import { BrandMark } from "./chrome";
 import { WorkerApp } from "./worker-app";
+import { WorkerHeader } from "./worker/worker-header";
 
 const AdminApp = lazy(() => import("./admin-app").then((m) => ({ default: m.AdminApp })));
 
@@ -132,8 +133,26 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
   }
 
   const isAdmin = home.me.role === "admin";
+  const handleToggleTheme = () => {
+    const next = theme === "light" ? "dark" : "light";
+    setTheme(next);
+    try {
+      localStorage.setItem("htn_theme", next);
+    } catch {
+      /* Storage disabled. Keep the session theme. */
+    }
+  };
+  const handleToggleLocale = () => {
+    const next = locale === "en" ? "ar" : "en";
+    setLocale(next);
+    void updateLocale({ data: { locale: next } });
+  };
+  const handleSignOut = () => {
+    writeScopedSiteChoice(typeof window !== "undefined" ? window.sessionStorage : null, null);
+    void signOut();
+  };
 
-  const shell = (
+  const shell = isAdmin ? (
     <div className="min-h-dvh bg-bg">
       <Toaster theme={theme} position="top-center" />
       <header className="flex items-center justify-between gap-1 border-b border-line px-3 py-2 bg-surface md:px-6">
@@ -142,39 +161,54 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
           <div className="min-w-0">
             <p className="truncate font-display text-sm font-semibold leading-none md:text-lg">{branding?.name||t(locale, "brand")}</p>
             <p className="hidden md:block mt-1 text-xs uppercase tracking-widest text-muted">
-              {isAdmin ? t(locale, "adminDesk") : t(locale, "tagline")}
+              {t(locale, "adminDesk")}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-1">
-          <Button size="icon" variant="ghost" aria-label={locale==="ar"?"تغيير المظهر":"Toggle theme"} onClick={()=>{const next=theme==="light"?"dark":"light"; setTheme(next);try{localStorage.setItem("htn_theme",next)}catch { /* Storage disabled. Keep the session theme. */ }}}>{theme==="dark"?<Sun size={18}/>:<Moon size={18}/>}</Button>
+          <Button size="icon" variant="ghost" aria-label={locale==="ar"?"تغيير المظهر":"Toggle theme"} onClick={handleToggleTheme}>{theme==="dark"?<Sun size={18}/>:<Moon size={18}/>}</Button>
           <button
             type="button"
             className="min-h-11 rounded-full border border-line px-3 text-xs text-muted"
-            onClick={() => {
-              const next = locale === "en" ? "ar" : "en";
-              setLocale(next);
-              void updateLocale({ data: { locale: next } });
-            }}
+            onClick={handleToggleLocale}
           >
             <Languages className="me-1 inline size-3" />
             {locale === "en" ? "ع" : "EN"}
           </button>
           <AlertsBell locale={locale} unread={home.unread} />
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => {
-              writeScopedSiteChoice(typeof window !== "undefined" ? window.sessionStorage : null, null);
-              void signOut();
-            }}
-          >
+          <Button variant="ghost" size="icon" onClick={handleSignOut}>
             <LogOut className="size-4" />
             <span className="sr-only">{t(locale, "signOut")}</span>
           </Button>
         </div>
       </header>
-      {!home.me.active && !isAdmin ? (
+      <Suspense
+        fallback={
+          <WorkspaceLoading locale={locale} branding={branding} compact />
+        }
+      >
+        <AdminApp home={home} locale={locale} onHome={setHome} />
+      </Suspense>
+    </div>
+  ) : (
+    <div
+      className="worker-shell min-h-dvh"
+      data-night={theme === "dark" ? "true" : "false"}
+      lang={locale}
+    >
+      <Toaster theme={theme} position="top-center" />
+      <WorkerHeader
+        locale={locale}
+        theme={theme}
+        branding={branding}
+        fullName={home.me.full_name}
+        roleLabel={home.me.title}
+        unread={home.unread}
+        onToggleTheme={handleToggleTheme}
+        onToggleLocale={handleToggleLocale}
+        onSignOut={handleSignOut}
+      />
+      {!home.me.active ? (
         <div className="mx-auto flex min-h-[60vh] max-w-md flex-col items-center justify-center gap-5 px-6 text-center">
           <Shield className="size-8 text-warn" />
           <p className="font-display text-xl font-semibold">{t(locale, "accountPending")}</p>
@@ -182,14 +216,6 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
             {t(locale, "retry")}
           </Button>
         </div>
-      ) : isAdmin ? (
-        <Suspense
-          fallback={
-            <WorkspaceLoading locale={locale} branding={branding} compact />
-          }
-        >
-          <AdminApp home={home} locale={locale} onHome={setHome} />
-        </Suspense>
       ) : (
         <WorkerApp home={home} locale={locale} onHome={setHome} />
       )}

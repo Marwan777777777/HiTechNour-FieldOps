@@ -30,6 +30,15 @@ type Props = {
   legend?: boolean;
 };
 
+async function loadLeaflet() {
+  const mod = await import("leaflet");
+  const candidate = (mod.default ?? mod) as Partial<typeof import("leaflet")>;
+  if (typeof candidate.map === "function") return candidate as typeof import("leaflet");
+  const winL = (globalThis as unknown as { L?: typeof import("leaflet") }).L;
+  if (winL && typeof winL.map === "function") return winL;
+  throw new Error("Leaflet failed to load");
+}
+
 function escapeHtml(s: string) {
   return s.replace(/[&<>"']/g, (ch) => {
     if (ch === "&") return "\u0026amp;";
@@ -78,7 +87,7 @@ export function OpsMap({
     let dragHandler: (() => void) | null = null;
     void (async () => {
       await import("leaflet/dist/leaflet.css");
-      const L = await import("leaflet");
+      const L = await loadLeaflet();
       if (cancelled || !el.current || mapRef.current) return;
       const map = L.map(el.current, {
         zoomControl: true,
@@ -120,7 +129,7 @@ export function OpsMap({
     const map = mapRef.current;
     const layers = layerRef.current;
     if (!map || !layers) return;
-    void import("leaflet").then((L) => {
+    void loadLeaflet().then((L) => {
       layers.clearLayers();
       const bounds: import("leaflet").LatLngExpression[] = [];
 

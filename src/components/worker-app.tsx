@@ -1,6 +1,6 @@
 import { Workspace } from "./operations";
 import { compressImage } from "@/lib/compress-image";
-import { Calendar, Clock, FileQuestion, FileText, Home, Info, MapPin, MapPinOff, Palmtree, Phone, Receipt, RefreshCw, User } from "lucide-react";
+import { Clock, Info, MapPin, Palmtree, Phone } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, FlagChip, Kicker, Panel } from "@/components/chrome";
 import { Skeleton } from "@/components/ui/skeleton";
 import { haversineMeters, isInsideGeofence } from "@/lib/geo";
-import { type Locale, type Msg, t } from "@/lib/i18n";
+import { type Locale, t } from "@/lib/i18n";
 import { useAttendanceQueue } from "@/lib/use-attendance-queue";
 import {
   loadAssignments,
@@ -25,16 +25,17 @@ import type { AttendanceRequestRow } from "@/lib/server/types";
 import { answerSurvey, loadAnnouncements, loadSurveys } from "@/lib/server/comms";
 import { myLeave, requestLeave } from "@/lib/server/leave";
 import { HoursHeat } from "./hours-heat";
-import { OpsMap } from "./ops-map";
 import { clientEventId } from "@/lib/utils";
 import { getDeviceId, punchMessage, signDeviceProof } from "@/lib/device-bind";
 import { PushNudge } from "./alerts-bell";
-import { LocationStatusCard, evaluateGpsAdvisory } from "./worker/location-status-card";
+import { evaluateGpsAdvisory } from "@/lib/geo-advisory";
 import { useGpsAcquisition } from "@/lib/use-gps-acquisition";
 import { planPunch } from "@/lib/punch-plan";
-import { PrimaryPunchControl } from "./worker/primary-punch-control";
 import { ShiftSummaryCard } from "./worker/shift-summary-card";
-import { DeviceStatusBanner } from "./worker/device-status-banner";
+import { AttendanceCard } from "./worker/attendance-card";
+import { WorkerGreeting } from "./worker/worker-header";
+import { WorkerNav, type WorkerTab } from "./worker/worker-nav";
+import "./worker/worker-shell.css";
 import { Sheet } from "@/components/ui/sheet";
 import {
   createScopedSiteChoice,
@@ -46,7 +47,7 @@ import {
 } from "@/lib/worker-site-selection";
 import { resolveWorkerAttendanceState } from "@/lib/worker-attendance-state";
 
-type Tab = "home" | "expenses" | "jobs" | "reports" | "me";
+type Tab = WorkerTab;
 
 function errorCopy(locale: Locale, msg: string) {
   if (msg === "DEVICE_PENDING") return t(locale, "pendingDevice");
@@ -314,39 +315,41 @@ export function WorkerApp({
     handleSelectManualSite(nextSiteId);
   };
 
-  const tabs: { id: Tab; label: Msg; icon: typeof Home }[] = [
-    { id: "home", label: "today", icon: Home },
-    { id: "jobs", label: "tasks", icon: Calendar },
-    { id: "reports", label: "reports", icon: FileText },
-    { id:"expenses",label:"expenses",icon:Receipt },
-    { id: "me", label: "myAccount", icon: User },
-  ];
-
   const ownerKey = `${home.me.tenant_id}:${home.me.user_id}`;
 
   return (
-    <div className={`mx-auto flex max-w-lg flex-col ${embedded ? "" : "min-h-dvh"}`}>
-      <main className={`flex-1 overflow-auto px-4 pt-4 ${embedded ? "pb-4" : "pb-24"}`}>
-        <AttendanceStatus
-          queue={queue}
-          locale={locale}
-          sites={home.sites}
-          recordedShiftSiteName={siteCtx.recordedShiftSite?.name ?? null}
-        />
-        {tab==="home"&&<>
-        <div className="ops mb-4"><div className="ops-row"><h1>{locale==="ar"?"مرحبًا،":"Hello,"} {home.me.full_name.split(" ")[0]}</h1>
-        <small>{queue.blocked?(locale==="ar"?"حالة المزامنة قيد المتابعة":"Sync needs attention"):(locale==="ar"?"لا توجد حركات معلقة":"No pending punches")}</small></div>
-        <strong>{siteCtx.attendanceSite?.name ?? ""}</strong></div>
-        <HomeTab
-          home={home}
-          locale={locale}
-          queue={queue}
-          gps={gps}
-          siteCtx={siteCtx}
-          onSelectManualSite={handleSelectManualSite}
-          onSelectCheckoutSite={handleSelectCheckoutSite}
-          onLockAttendanceSite={setLockedAttendanceSiteId}
-        /></>}
+    <div
+      className={`${embedded ? "worker-shell rounded-2xl border border-line p-3" : ""} mx-auto flex max-w-lg flex-col ${embedded ? "" : "min-h-[calc(100dvh-3.5rem)]"}`}
+      lang={embedded ? locale : undefined}
+    >
+      <main className={`min-w-0 flex-1 px-3.5 pt-3 sm:px-4 ${embedded ? "pb-2" : "pb-24"}`}>
+        {tab !== "home" ? (
+          <AttendanceStatus
+            queue={queue}
+            locale={locale}
+            sites={home.sites}
+            recordedShiftSiteName={siteCtx.recordedShiftSite?.name ?? null}
+          />
+        ) : null}
+        {tab === "home" ? (
+          <>
+            <WorkerGreeting
+              locale={locale}
+              fullName={home.me.full_name}
+              today={home.today}
+            />
+            <HomeTab
+              home={home}
+              locale={locale}
+              queue={queue}
+              gps={gps}
+              siteCtx={siteCtx}
+              onSelectManualSite={handleSelectManualSite}
+              onSelectCheckoutSite={handleSelectCheckoutSite}
+              onLockAttendanceSite={setLockedAttendanceSiteId}
+            />
+          </>
+        ) : null}
         <div hidden={tab === "me"}>
           <Workspace
             key={ownerKey}
@@ -377,32 +380,7 @@ export function WorkerApp({
         </div>
         {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale}/></details></>}
       </main>
-      <nav className={`${embedded ? "relative" : "fixed inset-x-0 bottom-0 z-20"} border-t border-line bg-bg/95 pb-[env(safe-area-inset-bottom)] backdrop-blur`}>
-        <ul className="mx-auto grid max-w-lg grid-cols-5">
-          {tabs.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  aria-current={active ? "page" : undefined}
-                  className={`relative flex min-h-14 w-full flex-col items-center justify-center gap-0.5 text-xs transition-colors ${
-                    active ? "font-semibold text-accent" : "text-faint"
-                  }`}
-                >
-                  {active ? (
-                    <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-accent" aria-hidden />
-                  ) : null}
-                  <Icon className="size-5" strokeWidth={active ? 2.25 : 1.75} />
-                  {t(locale, item.label)}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
+      <WorkerNav tab={tab} locale={locale} embedded={embedded} onSelect={setTab} />
     </div>
   );
 }
@@ -429,10 +407,7 @@ function HomeTab({
   onLockAttendanceSite: (siteId: number | null) => void;
 }) {
   const pos = gps.reading;
-  const isRefining = gps.phase === "acquiring";
-  const permState = gps.permState;
   const requestLocation = gps.start;
-  const startRefinement = gps.start;
   const didAutoExpand = useRef(false);
 
   // Picker, review, and cross-site checkout confirmation modals
@@ -573,9 +548,7 @@ function HomeTab({
 
   useEffect(() => () => onLockAttendanceSite(null), [onLockAttendanceSite]);
 
-  const selectedAssignments = siteCtx.attendanceSiteAssignments;
   const otherAssignments = siteCtx.otherAssignments;
-  const primaryAssignment = selectedAssignments[0] ?? null;
   const deviceApproved = home.me.device_approved;
 
   const attendanceState = resolveWorkerAttendanceState({
@@ -592,7 +565,7 @@ function HomeTab({
     isCrossSiteCheckout,
     needsVisibleChoice: siteCtx.needsVisibleChoice,
     gpsPhase: gps.phase,
-    permState,
+    permState: gps.permState,
     pos,
     distanceMeters: dist,
     gpsAdvisory,
@@ -609,6 +582,43 @@ function HomeTab({
   });
 
   const effectiveGpsState = attendanceState.gps.effectiveAdvisoryState;
+  const rejectionReasonText =
+    attendanceState.sync.state === "rejected" && attendanceState.sync.rejectionCode
+      ? errorCopy(locale, attendanceState.sync.rejectionCode)
+      : null;
+
+  const handlePrimaryAction = () => {
+    const kind = attendanceState.primaryAction.kind;
+    if (kind === "enable_location" || kind === "recheck_permission" || kind === "retry_gps") {
+      requestLocation();
+      return;
+    }
+    if (kind === "retry_sync") {
+      queue.retry();
+      return;
+    }
+    if (kind === "dismiss_rejection") {
+      void queue.dismiss();
+      return;
+    }
+    if (kind === "request_review") {
+      if (site) onLockAttendanceSite(site.id);
+      setReviewOpen(true);
+      return;
+    }
+    if (kind === "punch_check_in" || kind === "punch_check_out" || kind === "send_for_approval") {
+      if (site) onLockAttendanceSite(site.id);
+      if (isCrossSiteCheckout && recordedShiftSite && site) {
+        setCrossSiteConfirmAction(plan.mode === "pending" ? "pending_review" : "punch");
+        return;
+      }
+      if (plan.mode === "pending" && pos) {
+        void handleReviewSubmit(`Auto: GPS accuracy ±${Math.round(pos.accuracy)}m`);
+      } else {
+        punch.mutate();
+      }
+    }
+  };
 
   const handleReviewSubmit = async (autoReason?: string) => {
     if (!site || queue.blocked || submittingReview || punch.isPending) return;
@@ -649,11 +659,29 @@ function HomeTab({
   };
 
   return (
-    <div className="grid gap-3.5 pb-2">
-      {/* Device approval warning banner */}
-      {!deviceApproved ? (
-        <DeviceStatusBanner locale={locale} deviceId={home.me.device_id ?? home.me.pending_device_id} />
-      ) : null}
+    <div className="grid min-w-0 gap-3 pb-2">
+      {/* Cohesive state-driven attendance card (site, picker, map, geofence preview, status & single primary action) */}
+      <AttendanceCard
+        locale={locale}
+        siteCtx={siteCtx}
+        attendanceState={attendanceState}
+        pos={pos}
+        distanceMeters={dist}
+        isCheckedIn={home.isCheckedIn}
+        sitesCount={home.sites.length}
+        checkingPermission={gps.checkingPermission}
+        isSubmitting={punch.isPending || submittingReview}
+        deviceId={home.me.device_id ?? home.me.pending_device_id}
+        rejectionReasonText={rejectionReasonText}
+        onOpenSitePicker={() => setSitePickerOpen(true)}
+        onReturnToShiftSite={() => onSelectCheckoutSite(null)}
+        onPrimaryAction={handlePrimaryAction}
+        onRetryGps={requestLocation}
+        onRequestReview={() => {
+          if (site) onLockAttendanceSite(site.id);
+          setReviewOpen(true);
+        }}
+      />
 
       {/* Pending Attendance Review Requests Banner */}
       {home.pendingRequests && home.pendingRequests.length > 0 ? (
@@ -661,19 +689,19 @@ function HomeTab({
           {home.pendingRequests.map((req: AttendanceRequestRow) => (
             <div
               key={req.id}
-              className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-fg"
+              className="rounded-xl border border-warn/30 bg-[var(--wk-warn-soft)] p-3 text-xs text-fg"
             >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-amber-600 dark:text-amber-400">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-warn">
                   {t(locale, "attendanceRequests")} · {req.type === "check_in" ? t(locale, "checkIn") : t(locale, "checkOut")}
                 </span>
-                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-mono font-medium text-amber-600 dark:text-amber-400">
+                <span className="wk-num rounded-full bg-surface/70 px-2 py-0.5 text-[10px] font-medium text-warn">
                   {t(locale, "pendingReview")}
                 </span>
               </div>
               <div className="mt-1 text-muted">
                 <span>{req.site_name}</span> ·{" "}
-                <span className="font-mono">
+                <span dir="ltr" className="wk-num">
                   {new Date(req.attempted_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                 </span>
               </div>
@@ -683,220 +711,40 @@ function HomeTab({
         </div>
       ) : null}
 
-      <PushNudge locale={locale} />
-
-      {/* Assigned Site & Shift Details Card */}
-      <Panel className="p-4">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-              {home.isCheckedIn ? t(locale, "activeShiftSiteBadge") : t(locale, "assignedWorkplace")}
-            </span>
-            <h2 className="mt-0.5 truncate text-base font-bold text-fg">
-              {site?.name ?? (home.sites.length === 0 ? t(locale, "noSitesAvailable") : t(locale, "noAssignment"))}
-            </h2>
-          </div>
-          {site ? (
-            <span className="shrink-0 rounded-full border border-line bg-elevated px-2 py-0.5 font-mono text-[11px] text-muted">
-              {t(locale, "siteRadiusLabel")}: {site.radius_meters}m
-            </span>
-          ) : null}
-        </div>
-
-        {siteCtx.needsVisibleChoice && site ? (
-          <p className="mt-2 rounded-lg border border-line bg-elevated/70 px-2.5 py-1.5 text-xs text-muted">
-            <span className="font-semibold text-fg">
-              {siteCtx.attendanceSource === "nearest_suggestion"
-                ? `${t(locale, "nearestSuggestionBadge")}: `
-                : ""}
-            </span>
-            {siteCtx.attendanceSource === "nearest_suggestion"
-              ? t(locale, "nearestSuggestionHint")
-              : t(locale, "multipleSitesPickHint")}
+      {/* Discover other assigned sites today */}
+      {otherAssignments.length > 0 ? (
+        <Panel className="p-3">
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
+            {t(locale, "otherAssignedSites")}
           </p>
-        ) : null}
-
-        {isCrossSiteCheckout && recordedShiftSite && site ? (
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs">
-            <span className="text-muted">
-              {t(locale, "checkedInAtLabel")}: <strong className="text-fg">{recordedShiftSite.name}</strong>
-              {" · "}
-              {t(locale, "checkingOutAtLabel")}: <strong className="text-fg">{site.name}</strong>
-            </span>
-            <button
-              type="button"
-              onClick={() => onSelectCheckoutSite(null)}
-              className="font-medium text-accent underline underline-offset-2"
-            >
-              {t(locale, "returnToShiftSiteBtn")}
-            </button>
-          </div>
-        ) : null}
-
-        {primaryAssignment ? (
-          <div className="mt-2 text-xs text-muted">
-            <span className="font-medium text-fg">{t(locale, "assignmentToday")}:</span>{" "}
-            {primaryAssignment.task ?? primaryAssignment.site_name}
-          </div>
-        ) : home.todayAssign.length > 0 && site ? (
-          <div className="mt-2 text-xs text-muted">{t(locale, "noAssignmentForSite")}</div>
-        ) : null}
-      </Panel>
-
-      {/* Location & Contextual Primary Attendance Action (driven by presentation-only resolver) */}
-      {attendanceState.cardState === "permission_missing" ? (
-        <Panel className="grid place-items-center gap-3 p-5 text-center">
-          <MapPin className="h-8 w-8 text-primary" />
-          <p className="font-display text-base font-semibold">{t(locale, "locEnableBtn")}</p>
-          <p className="max-w-xs text-xs text-muted">{t(locale, "locEnableHint")}</p>
-          <Button onClick={requestLocation} disabled={gps.checkingPermission} className="h-11 text-sm">
-            {gps.checkingPermission ? t(locale, "locChecking") : t(locale, "locEnableBtn")}
-          </Button>
-        </Panel>
-      ) : attendanceState.cardState === "permission_denied" ? (
-        <Panel className="grid gap-3 p-4 text-start">
-          <div className="flex items-center gap-2 text-rose-500">
-            <MapPinOff className="h-5 w-5 shrink-0" />
-            <p className="font-display text-base font-semibold text-fg">
-              {t(locale, "locPermDeniedTitle")}
-            </p>
-          </div>
-          <p className="text-xs leading-relaxed text-muted">{t(locale, "locPermDeniedBody")}</p>
-          <ul className="grid gap-1.5 rounded-lg border border-line bg-elevated/60 p-2.5 text-[11px] leading-relaxed text-muted">
-            <li>{t(locale, "locPermStepAndroid")}</li>
-            <li>{t(locale, "locPermStepIos")}</li>
-          </ul>
-          <Button
-            onClick={requestLocation}
-            disabled={gps.checkingPermission}
-            className="mt-1 h-11 w-full text-sm"
-          >
-            {gps.checkingPermission ? t(locale, "locChecking") : t(locale, "locRetryCheck")}
-          </Button>
-        </Panel>
-      ) : attendanceState.isBlockedOrRecovering &&
-        attendanceState.cardState !== "gps_timeout" &&
-        attendanceState.cardState !== "gps_unsupported" ? null : (
-        <>
-          <LocationStatusCard
-            locale={locale}
-            state={effectiveGpsState}
-            accuracy={pos?.accuracy ?? null}
-            distanceToBoundary={gpsAdvisory.distanceToBoundary}
-            distanceFromCenter={dist != null ? Math.round(dist) : null}
-            hideActions
-          />
-
-          {/* Single dominant primary action */}
-          {attendanceState.primaryAction.kind === "retry_gps" ? (
-            <Button
-              type="button"
-              onClick={startRefinement}
-              className="h-14 w-full rounded-2xl text-base font-bold"
-            >
-              <RefreshCw className="size-4" />
-              {t(locale, "retryGps")}
-            </Button>
-          ) : attendanceState.primaryAction.kind === "request_review" ? (
-            <Button
-              type="button"
-              onClick={() => {
-                if (site) onLockAttendanceSite(site.id);
-                setReviewOpen(true);
-              }}
-              disabled={attendanceState.primaryAction.disabled}
-              className="h-14 w-full rounded-2xl text-base font-bold"
-            >
-              <FileQuestion className="size-4" />
-              {t(locale, "requestReviewBtn")}
-            </Button>
-          ) : (
-            <PrimaryPunchControl
-              locale={locale}
-              isCheckedIn={plan.type === "check_out"}
-              mode={plan.mode}
-              isPending={punch.isPending || submittingReview}
-              targetSiteName={site?.name ?? null}
-              recordedSiteName={isCrossSiteCheckout ? (recordedShiftSite?.name ?? null) : null}
-              disabled={
-                attendanceState.primaryAction.disabled ||
-                !site ||
-                !pos ||
-                plan.mode === "blocked" ||
-                plan.mode === "waiting" ||
-                !deviceApproved ||
-                queue.blocked ||
-                isRefining
-              }
-              onPunch={() => {
-                if (site) onLockAttendanceSite(site.id);
-                if (isCrossSiteCheckout && recordedShiftSite && site) {
-                  setCrossSiteConfirmAction(plan.mode === "pending" ? "pending_review" : "punch");
-                  return;
-                }
-                if (plan.mode === "pending") {
-                  void handleReviewSubmit(`Auto: GPS accuracy ±${Math.round(pos!.accuracy)}m`);
-                } else {
-                  punch.mutate();
-                }
-              }}
-            />
-          )}
-
-          {/* Non-competing secondary recovery / alternative actions */}
-          {attendanceState.secondaryActions.length > 0 ? (
-            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
-              {attendanceState.secondaryActions.includes("retry_gps") ? (
+          <div className="flex flex-wrap gap-2">
+            {otherAssignments.map((a) => {
+              const canSwitch = !home.isCheckedIn && home.sites.some((s) => s.id === a.site_id);
+              return canSwitch ? (
                 <button
+                  key={a.id}
                   type="button"
-                  onClick={startRefinement}
-                  className="inline-flex min-h-10 items-center gap-1.5 text-xs font-medium text-muted underline-offset-4 hover:text-fg hover:underline"
+                  onClick={() => onSelectManualSite(a.site_id)}
+                  className="min-h-9 rounded-lg border border-line bg-elevated px-2.5 py-1.5 text-start text-xs text-fg hover:border-accent"
                 >
-                  <RefreshCw className="size-3.5" />
-                  {t(locale, "retryGps")}
+                  <span className="font-semibold">{a.site_name}</span>
+                  {a.task ? <span className="ms-1 text-muted">· {a.task}</span> : null}
                 </button>
-              ) : null}
-              {attendanceState.secondaryActions.includes("request_review") ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (site) onLockAttendanceSite(site.id);
-                    setReviewOpen(true);
-                  }}
-                  className="inline-flex min-h-10 items-center gap-1.5 text-xs font-medium text-amber-600 underline-offset-4 hover:underline dark:text-amber-400"
+              ) : (
+                <span
+                  key={a.id}
+                  className="rounded-lg border border-line bg-elevated/60 px-2.5 py-1.5 text-xs text-muted"
                 >
-                  <FileQuestion className="size-3.5" />
-                  {t(locale, "requestReviewBtn")}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-        </>
-      )}
-
-      {/* Selected site (compact). Full grouped list lives in a bottom sheet. */}
-      {home.sites.length > 0 ? (
-        <button
-          type="button"
-          onClick={() => setSitePickerOpen(true)}
-          className="flex w-full items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3 text-start active:bg-elevated"
-        >
-          <span className="flex min-w-0 items-center gap-3">
-            <MapPin className="size-4 shrink-0 text-muted" aria-hidden />
-            <span className="min-w-0">
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted">
-                {home.isCheckedIn ? t(locale, "checkingOutAtLabel") : t(locale, "site")}
-              </span>
-              <span className="block truncate text-sm font-medium text-fg">
-                {site?.name ?? t(locale, "selectSite")}
-              </span>
-            </span>
-          </span>
-          <span className="shrink-0 text-xs font-medium text-muted">
-            {home.isCheckedIn ? t(locale, "checkoutOtherSiteBtn") : t(locale, "changeSite")}
-          </span>
-        </button>
+                  <strong className="text-fg">{a.site_name}</strong>
+                  {a.task ? ` · ${a.task}` : ""}
+                </span>
+              );
+            })}
+          </div>
+        </Panel>
       ) : null}
+
+      <PushNudge locale={locale} />
 
       <Sheet
         open={sitePickerOpen}
@@ -1036,69 +884,7 @@ function HomeTab({
         todayHours={home.todayHours ?? 0}
       />
 
-      {/* Map preview */}
-      {site && pos ? (
-        <Panel className="p-3">
-          <OpsMap
-            className="h-44 w-full rounded-lg"
-            sites={[site]}
-            worker={{ lat: pos.lat, lng: pos.lng }}
-          />
-        </Panel>
-      ) : null}
-
       <HomeFeed locale={locale} />
-
-      <Panel>
-        <Kicker>{t(locale, "assignmentToday")}</Kicker>
-        {selectedAssignments.length > 0 ? (
-          <div className="grid gap-2">
-            {selectedAssignments.map((a) => (
-              <p key={a.id} className="font-display text-lg font-semibold">
-                {a.site_name}
-                {a.task ? <span className="block text-sm font-normal text-muted">{a.task}</span> : null}
-              </p>
-            ))}
-          </div>
-        ) : home.todayAssign.length > 0 && site ? (
-          <p className="text-sm text-muted">
-            {site.name} · {t(locale, "noAssignmentForSite")}
-          </p>
-        ) : (
-          <p className="text-sm text-muted">{t(locale, "noAssignment")}</p>
-        )}
-        {otherAssignments.length > 0 ? (
-          <div className="mt-3 border-t border-line pt-2.5">
-            <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted">
-              {t(locale, "otherAssignedSites")}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {otherAssignments.map((a) => {
-                const canSwitch = !home.isCheckedIn && home.sites.some((s) => s.id === a.site_id);
-                return canSwitch ? (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => onSelectManualSite(a.site_id)}
-                    className="rounded-lg border border-line bg-elevated px-2.5 py-1.5 text-start text-xs text-fg hover:border-accent"
-                  >
-                    <span className="font-semibold">{a.site_name}</span>
-                    {a.task ? <span className="ms-1 text-muted">· {a.task}</span> : null}
-                  </button>
-                ) : (
-                  <span
-                    key={a.id}
-                    className="rounded-lg border border-line bg-elevated/60 px-2.5 py-1.5 text-xs text-muted"
-                  >
-                    <strong className="text-fg">{a.site_name}</strong>
-                    {a.task ? ` · ${a.task}` : ""}
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-      </Panel>
 
       <section>
         <Kicker>{t(locale, "todayPunches")}</Kicker>

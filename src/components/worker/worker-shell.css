@@ -1,0 +1,186 @@
+@font-face {
+  font-family: Geist;
+  src: url(/auth/geist.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: PlexArabic;
+  src: url(/auth/plex-400.woff2) format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: PlexArabic;
+  src: url(/auth/plex-600.woff2) format("woff2");
+  font-weight: 600;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: PlexArabic;
+  src: url(/auth/plex-700.woff2) format("woff2");
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+
+/* Scoped strictly to worker surfaces so LoginScreen and AdminApp are untouched. */
+.worker-shell {
+  --wk-bg: #f5f7fa;
+  --wk-surface: #ffffff;
+  --wk-elevated: #eef3f8;
+  --wk-ink: #101828;
+  --wk-secondary: #526173;
+  --wk-faint: #64748b;
+  --wk-border: #d8e2ee;
+  --wk-border-strong: #b9c8da;
+  --wk-action: var(--tenant-brand, #006e87);
+  --wk-on-action: #ffffff;
+  --wk-action-soft: color-mix(in srgb, var(--wk-action) 11%, transparent);
+  --wk-ok: #047857;
+  --wk-ok-soft: rgba(4, 120, 87, 0.10);
+  --wk-warn: #b45309;
+  --wk-on-warn: #ffffff;
+  --wk-warn-soft: rgba(180, 83, 9, 0.11);
+  --wk-bad: #ae242e;
+  --wk-bad-soft: rgba(174, 36, 46, 0.10);
+  --wk-blueprint-bg: #eef5f9;
+  --wk-grid: rgba(0, 110, 135, 0.10);
+  --wk-grid-strong: rgba(0, 110, 135, 0.24);
+  --wk-ring: rgba(0, 110, 135, 0.28);
+  --wk-ring-fill: rgba(0, 110, 135, 0.08);
+  --wk-font: Geist, ui-sans-serif, system-ui, sans-serif;
+
+  /* Harmonize child shared tokens inside .worker-shell only */
+  --color-bg: var(--wk-bg);
+  --color-surface: var(--wk-surface);
+  --color-elevated: var(--wk-elevated);
+  --color-fg: var(--wk-ink);
+  --color-muted: var(--wk-secondary);
+  --color-faint: var(--wk-faint);
+  --color-line: var(--wk-border);
+  --color-line-strong: var(--wk-border-strong);
+  --color-accent: var(--wk-action);
+  --color-accent-fg: var(--wk-on-action);
+  --color-primary: var(--wk-action);
+  --color-primary-foreground: var(--wk-on-action);
+  --color-ok: var(--wk-ok);
+  --color-warn: var(--wk-warn);
+  --color-bad: var(--wk-bad);
+  --font-sans: var(--wk-font);
+  --font-display: var(--wk-font);
+
+  font-family: var(--wk-font);
+  background: var(--wk-bg);
+  color: var(--wk-ink);
+  color-scheme: light;
+}
+
+.worker-shell[data-night="true"],
+:root[data-theme="dark"] .worker-shell {
+  --wk-bg: #080d14;
+  --wk-surface: #0f1722;
+  --wk-elevated: #152030;
+  --wk-ink: #f1f5f9;
+  --wk-secondary: #a8bbcf;
+  --wk-faint: #7b90a8;
+  --wk-border: #1d2b3e;
+  --wk-border-strong: #2d4059;
+  --wk-action: var(--tenant-brand, #22d3ee);
+  --wk-on-action: #080d14;
+  --wk-action-soft: color-mix(in srgb, var(--wk-action) 14%, transparent);
+  --wk-ok: #34d399;
+  --wk-ok-soft: rgba(52, 211, 153, 0.12);
+  --wk-warn: #fbbf24;
+  --wk-on-warn: #080d14;
+  --wk-warn-soft: rgba(251, 191, 36, 0.13);
+  --wk-bad: #fb7185;
+  --wk-bad-soft: rgba(251, 113, 133, 0.13);
+  --wk-blueprint-bg: #0a121d;
+  --wk-grid: rgba(34, 211, 238, 0.08);
+  --wk-grid-strong: rgba(34, 211, 238, 0.24);
+  --wk-ring: rgba(34, 211, 238, 0.42);
+  --wk-ring-fill: rgba(34, 211, 238, 0.10);
+  color-scheme: dark;
+}
+
+:root[lang="ar"] .worker-shell,
+.worker-shell[lang="ar"] {
+  --wk-font: PlexArabic, Geist, Tahoma, sans-serif;
+  line-height: 1.6;
+}
+
+.worker-shell .wk-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.worker-shell .wk-card {
+  background: var(--wk-surface);
+  border: 1px solid var(--wk-border);
+  border-radius: 16px;
+}
+
+.worker-shell .wk-primary-btn {
+  background: var(--wk-action);
+  color: var(--wk-on-action);
+}
+.worker-shell .wk-primary-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wk-action) 90%, var(--wk-ink));
+}
+
+.worker-shell .wk-checkout-btn {
+  background: var(--wk-action-soft);
+  color: var(--wk-action);
+  border: 1.5px solid color-mix(in srgb, var(--wk-action) 55%, transparent);
+}
+.worker-shell .wk-checkout-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wk-action) 20%, transparent);
+}
+
+.worker-shell .wk-warn-btn {
+  background: var(--wk-warn);
+  color: var(--wk-on-warn);
+}
+.worker-shell .wk-warn-btn:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+.worker-shell .wk-nav {
+  background: var(--wk-surface);
+  border-top: 1px solid var(--wk-border);
+}
+
+.worker-shell .wk-map-fallback {
+  background-color: var(--wk-blueprint-bg);
+  background-image:
+    linear-gradient(to right, var(--wk-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--wk-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+@keyframes wk-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+.worker-shell .wk-dot-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wk-pulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .worker-shell .wk-dot-pulse {
+    animation: none;
+    opacity: 0.3;
+  }
+}
