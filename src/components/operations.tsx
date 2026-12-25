@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Building2,
@@ -756,12 +756,18 @@ export function Workspace({
   locale,
   owner,
   initial = 0,
+  selectedSiteId,
+  onSelectSite,
+  hideTodaySiteSelect = false,
   view = "overview",
   mobile = false,
   today = false,
   jump,
 }: {
   initial?: number;
+  selectedSiteId?: number | null;
+  onSelectSite?: (siteId: number) => void;
+  hideTodaySiteSelect?: boolean;
   view?: string;
   mobile?: boolean;
   today?: boolean;
@@ -771,12 +777,29 @@ export function Workspace({
     d = q.data,
     l = label(locale),
     ar = locale === "ar";
-  const [site, choose] = useState(initial),
+  const [site, choose] = useState(selectedSiteId ?? initial),
     [tab, set] = useState(view),
     [editor, edit] = useState<Editor>(),
     [doc, read] = useState<Report>(),
     [board, toggle] = useState(false),
     [history, all] = useState(false);
+
+  // Sync active tab when parent view changes without destructively remounting Workspace.
+  useEffect(() => {
+    set(view);
+    all(false);
+  }, [view]);
+
+  // Sync selected site from parent without interrupting an open form draft.
+  useEffect(() => {
+    if (editor || selectedSiteId == null) return;
+    choose(selectedSiteId);
+  }, [selectedSiteId, editor]);
+
+  const handleChooseSite = (nextSiteId: number) => {
+    choose(nextSiteId);
+    onSelectSite?.(nextSiteId);
+  };
   if (!d || d.userId !== owner) return <Load q={q} locale={locale} />;
   if (doc) return <DocumentView r={doc} locale={locale} close={() => read(undefined)} />;
   const s = d.sites.find((x) => x.id === site) ?? d.sites[0],
@@ -823,8 +846,21 @@ export function Workspace({
     </article>
   );
   const dateTasks = d.orders.filter(
-    (x) => x.assignee_id === owner && x.status !== "done" && (!x.due_date || x.due_date <= d.today),
+    (x) =>
+      x.assignee_id === owner &&
+      x.status !== "done" &&
+      (!x.due_date || x.due_date <= d.today) &&
+      (!s || x.site_id === s.id),
   );
+  const otherDateTasksCount = s
+    ? d.orders.filter(
+        (x) =>
+          x.assignee_id === owner &&
+          x.status !== "done" &&
+          (!x.due_date || x.due_date <= d.today) &&
+          x.site_id !== s.id,
+      ).length
+    : 0;
   const total = (status: string) =>
     expenses
       .filter((x) => x.status === status)
@@ -873,12 +909,12 @@ export function Workspace({
   if (today)
     content = (
       <>
-        {s && d.sites.length > 1 && (
+        {!hideTodaySiteSelect && s && d.sites.length > 1 && (
           <select
             className="mb-3"
             aria-label={l("site")}
             value={s.id}
-            onChange={(ev) => choose(Number(ev.target.value))}
+            onChange={(ev) => handleChooseSite(Number(ev.target.value))}
           >
             {d.sites.map((x) => (
               <option key={x.id} value={x.id}>
@@ -903,7 +939,10 @@ export function Workspace({
             {l("expense")}
           </button>
         </div>
-        <h2>{ar ? "مهام اليوم" : "Today’s tasks"}</h2>
+        <h2>
+          {ar ? "مهام اليوم" : "Today’s tasks"}
+          {s ? ` · ${s.name}` : ""}
+        </h2>
         {dateTasks.length
           ? dateTasks.map((x) => (
               <article key={x.id}>
@@ -915,6 +954,15 @@ export function Workspace({
               </article>
             ))
           : empty}
+        {otherDateTasksCount > 0 ? (
+          <p className="pt-2 text-xs text-muted">
+            <button className="ops-link text-xs text-accent" onClick={() => jump?.("jobs")}>
+              {ar
+                ? `+${otherDateTasksCount} مهام في مواقع أخرى`
+                : `+${otherDateTasksCount} task(s) at other sites`}
+            </button>
+          </p>
+        ) : null}
       </>
     );
   else if (tab === "reports")
@@ -1150,7 +1198,7 @@ export function Workspace({
             <select
               aria-label={l("site")}
               value={s.id}
-              onChange={(ev) => choose(Number(ev.target.value))}
+              onChange={(ev) => handleChooseSite(Number(ev.target.value))}
             >
               {d.sites.map((x) => (
                 <option key={x.id} value={x.id}>

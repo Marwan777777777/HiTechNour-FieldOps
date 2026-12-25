@@ -9,6 +9,8 @@ export function PrimaryPunchControl({
   isPending,
   disabled,
   mode,
+  targetSiteName,
+  recordedSiteName,
   onPunch,
 }: {
   locale: Locale;
@@ -16,6 +18,8 @@ export function PrimaryPunchControl({
   isPending: boolean;
   disabled: boolean;
   mode: PunchPlan["mode"];
+  targetSiteName?: string | null;
+  recordedSiteName?: string | null;
   onPunch: () => void;
 }) {
   const isPendingMode = mode === "pending";
@@ -29,39 +33,51 @@ export function PrimaryPunchControl({
     buttonVariant = "bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800";
   }
 
+  const actionText =
+    mode === "waiting"
+      ? t(locale, "punchWaitingBtn")
+      : isPendingMode
+        ? t(locale, isCheckedIn ? "punchSendOutBtn" : "punchSendInBtn")
+        : t(locale, isCheckedIn ? "checkOut" : "checkIn");
+
   const label = isPending ? (
     <span className="flex items-center gap-2">
       <Loader2 className="size-5 animate-spin" />
-      <span>…</span>
+      <span>{targetSiteName ? `${actionText} · ${targetSiteName}` : "…"}</span>
     </span>
   ) : mode === "waiting" ? (
-    <span>{t(locale, "punchWaitingBtn")}</span>
-  ) : isPendingMode ? (
-    <span className="flex items-center gap-2">
-      <Icon className="size-5" />
-      <span>{t(locale, isCheckedIn ? "punchSendOutBtn" : "punchSendInBtn")}</span>
-    </span>
-  ) : isCheckedIn ? (
-    <span className="flex items-center gap-2">
-      <Icon className="size-5" />
-      <span>{t(locale, "checkOut")}</span>
-    </span>
+    <span className="truncate">{actionText}</span>
   ) : (
-    <span className="flex items-center gap-2">
-      <Icon className="size-5" />
-      <span>{t(locale, "checkIn")}</span>
+    <span className="flex min-w-0 items-center justify-center gap-2">
+      <Icon className="size-5 shrink-0" />
+      <span className="truncate">
+        {targetSiteName ? `${actionText} · ${targetSiteName}` : actionText}
+      </span>
     </span>
   );
 
+  const showCrossSiteHint =
+    isCheckedIn &&
+    recordedSiteName &&
+    targetSiteName &&
+    recordedSiteName !== targetSiteName;
+
   return (
-    <div className="w-full">
+    <div className="w-full space-y-1.5">
       <Button
         disabled={disabled || isPending}
         onClick={onPunch}
-        className={`h-16 w-full rounded-2xl text-base font-bold shadow-md transition-all active:scale-[0.98] disabled:opacity-50 disabled:active:scale-100 ${buttonVariant}`}
+        className={`h-16 w-full rounded-2xl px-4 text-base font-bold shadow-md transition-all active:scale-[0.98] disabled:opacity-50 disabled:active:scale-100 ${buttonVariant}`}
       >
         {label}
       </Button>
+      {showCrossSiteHint ? (
+        <p className="text-center text-xs text-muted">
+          {t(locale, "checkedInAtLabel")}: <strong className="text-fg">{recordedSiteName}</strong>
+          {" · "}
+          {t(locale, "checkingOutAtLabel")}: <strong className="text-fg">{targetSiteName}</strong>
+        </p>
+      ) : null}
     </div>
   );
 }
