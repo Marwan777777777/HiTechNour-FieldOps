@@ -8,6 +8,7 @@ import { type Locale, t } from "@/lib/i18n";
 import { bootstrap, type HomeData } from "@/lib/server/field";
 import { updateLocale } from "@/lib/server/field";
 import { getDeviceId } from "@/lib/device-bind";
+import { writeScopedSiteChoice } from "@/lib/worker-site-selection";
 import { Button } from "@/components/ui/button";
 import { AlertsBell } from "./alerts-bell";
 import { BiometricGate } from "./biometric-gate";
@@ -160,7 +161,14 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
             {locale === "en" ? "ع" : "EN"}
           </button>
           <AlertsBell locale={locale} unread={home.unread} />
-          <Button variant="ghost" size="icon" onClick={() => void signOut()}>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              writeScopedSiteChoice(typeof window !== "undefined" ? window.sessionStorage : null, null);
+              void signOut();
+            }}
+          >
             <LogOut className="size-4" />
             <span className="sr-only">{t(locale, "signOut")}</span>
           </Button>

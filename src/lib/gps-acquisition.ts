@@ -76,6 +76,26 @@ export type GpsController = {
   snapshot: () => GpsSnapshot;
 };
 
+/** Returns the age of a GPS reading in ms (clamped at 0), or null if timestamp is invalid. */
+export function gpsReadingAgeMs(
+  reading: Pick<GpsReading, "gpsFixAt"> | null | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!reading?.gpsFixAt) return null;
+  const ts = Date.parse(reading.gpsFixAt);
+  if (!Number.isFinite(ts)) return null;
+  return Math.max(0, nowMs - ts);
+}
+
+/** True when the held reading is older than GPS_CONFIG.bestStaleMs (60s). */
+export function isGpsReadingStale(
+  reading: Pick<GpsReading, "gpsFixAt"> | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  const age = gpsReadingAgeMs(reading, nowMs);
+  return age != null && age > GPS_CONFIG.bestStaleMs;
+}
+
 export function createGpsAcquisition(opts: {
   geo: GeoLike | null | undefined;
   onChange: (s: GpsSnapshot) => void;

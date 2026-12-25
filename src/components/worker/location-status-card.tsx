@@ -46,6 +46,7 @@ export function LocationStatusCard({
   distanceFromCenter,
   onRetryGps,
   onRequestReview,
+  hideActions = false,
 }: {
   locale: Locale;
   state: GpsAdvisoryState;
@@ -54,8 +55,11 @@ export function LocationStatusCard({
   distanceFromCenter: number | null;
   onRetryGps?: () => void;
   onRequestReview?: () => void;
+  hideActions?: boolean;
 }) {
   const roundAcc = accuracy != null ? Math.round(accuracy) : null;
+  const retryHandler = hideActions ? undefined : onRetryGps;
+  const reviewHandler = hideActions ? undefined : onRequestReview;
 
   if (state === "permission_denied") {
     return (
@@ -115,7 +119,7 @@ export function LocationStatusCard({
           <span className="font-mono text-xs text-faint">GPS</span>
         </div>
         <p className="text-xs text-muted">{t(locale, "locTimeoutNotice")}</p>
-        <GpsActions locale={locale} onRetryGps={onRetryGps} onRequestReview={onRequestReview} />
+        <GpsActions locale={locale} onRetryGps={retryHandler} onRequestReview={reviewHandler} />
       </div>
     );
   }
@@ -154,7 +158,7 @@ export function LocationStatusCard({
         <p className="text-xs text-muted">
           {t(locale, "locIndoorReviewNotice").replace("{acc}", String(roundAcc ?? 0))}
         </p>
-        <GpsActions locale={locale} onRetryGps={onRetryGps} onRequestReview={onRequestReview} />
+        <GpsActions locale={locale} onRetryGps={retryHandler} onRequestReview={reviewHandler} />
       </div>
     );
   }
@@ -177,7 +181,7 @@ export function LocationStatusCard({
             (roundAcc ?? 0) >= APPROXIMATE_ACCURACY_M ? "locPreciseOff" : "locStepOutdoors",
           ).replace("{acc}", String(roundAcc ?? 0))}
         </p>
-        <GpsActions locale={locale} onRetryGps={onRetryGps} onRequestReview={onRequestReview} />
+        <GpsActions locale={locale} onRetryGps={retryHandler} onRequestReview={reviewHandler} />
       </div>
     );
   }
@@ -198,9 +202,9 @@ export function LocationStatusCard({
       <p className="text-xs text-muted">
         {t(locale, "locMoveCloser").replace("{dist}", String(dist))}
       </p>
-      {onRetryGps ? (
+      {retryHandler ? (
         <div className="pt-1">
-          <Button size="sm" variant="outline" className="h-8 text-xs" onClick={onRetryGps}>
+          <Button size="sm" variant="outline" className="h-8 text-xs" onClick={retryHandler}>
             <RefreshCw className="me-1.5 size-3" />
             {t(locale, "retryGps")}
           </Button>

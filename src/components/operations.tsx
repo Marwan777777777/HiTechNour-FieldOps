@@ -815,6 +815,13 @@ export function Workspace({
     [board, toggle] = useState(false),
     [history, all] = useState(false);
 
+  // Clear in-memory drafts and open editor whenever the authenticated owner changes.
+  useEffect(() => {
+    setDrafts({});
+    edit(undefined);
+    read(undefined);
+  }, [owner]);
+
   // Sync active tab when parent view changes without destructively remounting Workspace.
   useEffect(() => {
     set(view);

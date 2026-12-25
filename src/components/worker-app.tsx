@@ -1,6 +1,6 @@
 import { Workspace } from "./operations";
 import { compressImage } from "@/lib/compress-image";
-import { Calendar, Clock, Receipt, FileText, Home, Info, MapPin, MapPinOff, Palmtree, Phone, User } from "lucide-react";
+import { Calendar, Clock, FileQuestion, FileText, Home, Info, MapPin, MapPinOff, Palmtree, Phone, Receipt, RefreshCw, User } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -44,6 +44,7 @@ import {
   type ResolvedWorkerSiteContext,
   type ScopedSiteChoice,
 } from "@/lib/worker-site-selection";
+import { resolveWorkerAttendanceState } from "@/lib/worker-attendance-state";
 
 type Tab = "home" | "expenses" | "jobs" | "reports" | "me";
 
@@ -321,6 +322,8 @@ export function WorkerApp({
     { id: "me", label: "myAccount", icon: User },
   ];
 
+  const ownerKey = `${home.me.tenant_id}:${home.me.user_id}`;
+
   return (
     <div className={`mx-auto flex max-w-lg flex-col ${embedded ? "" : "min-h-dvh"}`}>
       <main className={`flex-1 overflow-auto px-4 pt-4 ${embedded ? "pb-4" : "pb-24"}`}>
@@ -346,6 +349,7 @@ export function WorkerApp({
         /></>}
         <div hidden={tab === "me"}>
           <Workspace
+            key={ownerKey}
             locale={locale}
             owner={home.me.user_id}
             mobile
@@ -363,6 +367,7 @@ export function WorkerApp({
           <details>
             <summary className="ops-link">{locale==="ar"?"تقارير ميدانية أخرى":"Other field reports"}</summary>
             <ReportsTab
+              key={ownerKey}
               home={home}
               locale={locale}
               selectedSiteId={siteCtx.workSite?.id ?? null}
@@ -573,17 +578,37 @@ function HomeTab({
   const primaryAssignment = selectedAssignments[0] ?? null;
   const deviceApproved = home.me.device_approved;
 
-  // Active advisory state including permission checks and progressive refinement
-  const effectiveGpsState =
-    gps.phase === "denied"
-      ? "permission_denied"
-      : gps.phase === "timeout"
-      ? "timeout"
-      : isRefining && (!pos || pos.accuracy > 25)
-      ? "refining"
-      : !pos
-      ? "locating"
-      : gpsAdvisory.state;
+  const attendanceState = resolveWorkerAttendanceState({
+    isCheckedIn: home.isCheckedIn,
+    openSiteId: home.openSiteId,
+    todayHours: home.todayHours ?? 0,
+    timeline: home.timeline,
+    pendingRequests: home.pendingRequests ?? [],
+    deviceApproved,
+    sitesCount: home.sites.length,
+    assignedSitesCount: home.todayAssign.length,
+    attendanceSite: site,
+    recordedShiftSite,
+    isCrossSiteCheckout,
+    needsVisibleChoice: siteCtx.needsVisibleChoice,
+    gpsPhase: gps.phase,
+    permState,
+    pos,
+    distanceMeters: dist,
+    gpsAdvisory,
+    plan,
+    queue: {
+      item: queue.item,
+      busy: queue.busy,
+      storageError: queue.storageError,
+      refreshFailed: queue.refreshFailed,
+      legacy: queue.legacy,
+      blocked: queue.blocked,
+      isOnline: typeof navigator === "undefined" ? true : navigator.onLine,
+    },
+  });
+
+  const effectiveGpsState = attendanceState.gps.effectiveAdvisoryState;
 
   const handleReviewSubmit = async (autoReason?: string) => {
     if (!site || queue.blocked || submittingReview || punch.isPending) return;
@@ -718,70 +743,136 @@ function HomeTab({
         ) : null}
       </Panel>
 
-      {/* Location Advisory & Accuracy Status Card */}
-      {permState === "prompt" && !pos ? (
+      {/* Location & Contextual Primary Attendance Action (driven by presentation-only resolver) */}
+      {attendanceState.cardState === "permission_missing" ? (
         <Panel className="grid place-items-center gap-3 p-5 text-center">
           <MapPin className="h-8 w-8 text-primary" />
           <p className="font-display text-base font-semibold">{t(locale, "locEnableBtn")}</p>
           <p className="max-w-xs text-xs text-muted">{t(locale, "locEnableHint")}</p>
-          <Button onClick={requestLocation} className="h-10 text-xs">
-            {t(locale, "locEnableBtn")}
+          <Button onClick={requestLocation} disabled={gps.checkingPermission} className="h-11 text-sm">
+            {gps.checkingPermission ? t(locale, "locChecking") : t(locale, "locEnableBtn")}
           </Button>
         </Panel>
-      ) : gps.phase === "denied" ? (
-        <Panel className="grid gap-3 p-4 text-center">
-          <MapPinOff className="mx-auto h-7 w-7 text-rose-500" />
-          <p className="font-display text-base font-semibold">{t(locale, "locPermDeniedTitle")}</p>
-          <p className="text-xs text-muted leading-relaxed">{t(locale, "locPermDeniedBody")}</p>
-          <Button onClick={requestLocation} className="mt-1 h-9 text-xs">
-            {t(locale, "locRetryCheck")}
+      ) : attendanceState.cardState === "permission_denied" ? (
+        <Panel className="grid gap-3 p-4 text-start">
+          <div className="flex items-center gap-2 text-rose-500">
+            <MapPinOff className="h-5 w-5 shrink-0" />
+            <p className="font-display text-base font-semibold text-fg">
+              {t(locale, "locPermDeniedTitle")}
+            </p>
+          </div>
+          <p className="text-xs leading-relaxed text-muted">{t(locale, "locPermDeniedBody")}</p>
+          <ul className="grid gap-1.5 rounded-lg border border-line bg-elevated/60 p-2.5 text-[11px] leading-relaxed text-muted">
+            <li>{t(locale, "locPermStepAndroid")}</li>
+            <li>{t(locale, "locPermStepIos")}</li>
+          </ul>
+          <Button
+            onClick={requestLocation}
+            disabled={gps.checkingPermission}
+            className="mt-1 h-11 w-full text-sm"
+          >
+            {gps.checkingPermission ? t(locale, "locChecking") : t(locale, "locRetryCheck")}
           </Button>
         </Panel>
-      ) : (
-        <LocationStatusCard
-          locale={locale}
-          state={effectiveGpsState}
-          accuracy={pos?.accuracy ?? null}
-          distanceToBoundary={gpsAdvisory.distanceToBoundary}
-          distanceFromCenter={dist != null ? Math.round(dist) : null}
-          onRetryGps={startRefinement}
-          onRequestReview={() => {
-            if (site) onLockAttendanceSite(site.id);
-            setReviewOpen(true);
-          }}
-        />
-      )}
+      ) : attendanceState.isBlockedOrRecovering &&
+        attendanceState.cardState !== "gps_timeout" &&
+        attendanceState.cardState !== "gps_unsupported" ? null : (
+        <>
+          <LocationStatusCard
+            locale={locale}
+            state={effectiveGpsState}
+            accuracy={pos?.accuracy ?? null}
+            distanceToBoundary={gpsAdvisory.distanceToBoundary}
+            distanceFromCenter={dist != null ? Math.round(dist) : null}
+            hideActions
+          />
 
-      {/* Primary action - directly under GPS status so it is never below the fold */}
-      <PrimaryPunchControl
-        locale={locale}
-        isCheckedIn={plan.type === "check_out"}
-        mode={plan.mode}
-        isPending={punch.isPending || submittingReview}
-        targetSiteName={site?.name ?? null}
-        recordedSiteName={isCrossSiteCheckout ? (recordedShiftSite?.name ?? null) : null}
-        disabled={
-          !site ||
-          !pos ||
-          plan.mode === "blocked" ||
-          plan.mode === "waiting" ||
-          !deviceApproved ||
-          queue.blocked ||
-          isRefining
-        }
-        onPunch={() => {
-          if (site) onLockAttendanceSite(site.id);
-          if (isCrossSiteCheckout && recordedShiftSite && site) {
-            setCrossSiteConfirmAction(plan.mode === "pending" ? "pending_review" : "punch");
-            return;
-          }
-          if (plan.mode === "pending") {
-            void handleReviewSubmit(`Auto: GPS accuracy ±${Math.round(pos!.accuracy)}m`);
-          } else {
-            punch.mutate();
-          }
-        }}
-      />
+          {/* Single dominant primary action */}
+          {attendanceState.primaryAction.kind === "retry_gps" ? (
+            <Button
+              type="button"
+              onClick={startRefinement}
+              className="h-14 w-full rounded-2xl text-base font-bold"
+            >
+              <RefreshCw className="size-4" />
+              {t(locale, "retryGps")}
+            </Button>
+          ) : attendanceState.primaryAction.kind === "request_review" ? (
+            <Button
+              type="button"
+              onClick={() => {
+                if (site) onLockAttendanceSite(site.id);
+                setReviewOpen(true);
+              }}
+              disabled={attendanceState.primaryAction.disabled}
+              className="h-14 w-full rounded-2xl text-base font-bold"
+            >
+              <FileQuestion className="size-4" />
+              {t(locale, "requestReviewBtn")}
+            </Button>
+          ) : (
+            <PrimaryPunchControl
+              locale={locale}
+              isCheckedIn={plan.type === "check_out"}
+              mode={plan.mode}
+              isPending={punch.isPending || submittingReview}
+              targetSiteName={site?.name ?? null}
+              recordedSiteName={isCrossSiteCheckout ? (recordedShiftSite?.name ?? null) : null}
+              disabled={
+                attendanceState.primaryAction.disabled ||
+                !site ||
+                !pos ||
+                plan.mode === "blocked" ||
+                plan.mode === "waiting" ||
+                !deviceApproved ||
+                queue.blocked ||
+                isRefining
+              }
+              onPunch={() => {
+                if (site) onLockAttendanceSite(site.id);
+                if (isCrossSiteCheckout && recordedShiftSite && site) {
+                  setCrossSiteConfirmAction(plan.mode === "pending" ? "pending_review" : "punch");
+                  return;
+                }
+                if (plan.mode === "pending") {
+                  void handleReviewSubmit(`Auto: GPS accuracy ±${Math.round(pos!.accuracy)}m`);
+                } else {
+                  punch.mutate();
+                }
+              }}
+            />
+          )}
+
+          {/* Non-competing secondary recovery / alternative actions */}
+          {attendanceState.secondaryActions.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+              {attendanceState.secondaryActions.includes("retry_gps") ? (
+                <button
+                  type="button"
+                  onClick={startRefinement}
+                  className="inline-flex min-h-10 items-center gap-1.5 text-xs font-medium text-muted underline-offset-4 hover:text-fg hover:underline"
+                >
+                  <RefreshCw className="size-3.5" />
+                  {t(locale, "retryGps")}
+                </button>
+              ) : null}
+              {attendanceState.secondaryActions.includes("request_review") ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (site) onLockAttendanceSite(site.id);
+                    setReviewOpen(true);
+                  }}
+                  className="inline-flex min-h-10 items-center gap-1.5 text-xs font-medium text-amber-600 underline-offset-4 hover:underline dark:text-amber-400"
+                >
+                  <FileQuestion className="size-3.5" />
+                  {t(locale, "requestReviewBtn")}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </>
+      )}
 
       {/* Selected site (compact). Full grouped list lives in a bottom sheet. */}
       {home.sites.length > 0 ? (
@@ -940,7 +1031,7 @@ function HomeTab({
       {/* Shift Summary & Recorded Intervals Card */}
       <ShiftSummaryCard
         locale={locale}
-        isCheckedIn={home.isCheckedIn}
+        isCheckedIn={attendanceState.activeShift.confirmed}
         timeline={home.timeline}
         todayHours={home.todayHours ?? 0}
       />

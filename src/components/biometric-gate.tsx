@@ -1,6 +1,7 @@
 import { Fingerprint, LogOut } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { signOut } from "@/lib/auth/client";
+import { writeScopedSiteChoice } from "@/lib/worker-site-selection";
 import {
   enrollWorkerBiometric,
   hasEnrolledBiometric,
@@ -225,7 +226,13 @@ export function BiometricGate({
         >
           {busy ? "…" : t(locale, isEnroll ? "pinEnrollCta" : "pinUnlockCta")}
         </Button>
-        <Button variant="outline" onClick={() => void signOut()}>
+        <Button
+          variant="outline"
+          onClick={() => {
+            writeScopedSiteChoice(typeof window !== "undefined" ? window.sessionStorage : null, null);
+            void signOut();
+          }}
+        >
           <LogOut className="size-4" /> {t(locale, "signOut")}
         </Button>
       </div>
