@@ -15,24 +15,23 @@ import {
   loadHistory,
   loadNotifications,
   loadReports,
-  loadTeamPunches,
   markNotificationsRead,
   submitReport,
   updateProfile,
   type HomeData,
 } from "@/lib/server/field";
 import type { AttendanceRequestRow } from "@/lib/server/types";
-import { answerSurvey, loadAnnouncements, loadSurveys } from "@/lib/server/comms";
+import { answerSurvey, loadSurveys } from "@/lib/server/comms";
 import { myLeave, requestLeave } from "@/lib/server/leave";
 import { HoursHeat } from "./hours-heat";
 import { clientEventId } from "@/lib/utils";
 import { getDeviceId, punchMessage, signDeviceProof } from "@/lib/device-bind";
-import { PushNudge } from "./alerts-bell";
 import { evaluateGpsAdvisory } from "@/lib/geo-advisory";
 import { useGpsAcquisition } from "@/lib/use-gps-acquisition";
 import { planPunch } from "@/lib/punch-plan";
-import { ShiftSummaryCard } from "./worker/shift-summary-card";
 import { AttendanceCard } from "./worker/attendance-card";
+import { AttendanceRecoveryBanner, attendanceErrorCopy } from "./worker/attendance-recovery-banner";
+import { TodaySecondarySections } from "./worker/today-secondary-sections";
 import { WorkerGreeting } from "./worker/worker-header";
 import { WorkerNav, type WorkerTab } from "./worker/worker-nav";
 import "./worker/worker-shell.css";
@@ -48,41 +47,6 @@ import {
 import { resolveWorkerAttendanceState } from "@/lib/worker-attendance-state";
 
 type Tab = WorkerTab;
-
-function errorCopy(locale: Locale, msg: string) {
-  if (msg === "DEVICE_PENDING") return t(locale, "pendingDevice");
-  if (msg === "DEVICE_PENDING_CONFLICT") return t(locale, "devicePendingConflict");
-  if (msg === "INVALID_DEVICE_SIGNATURE") return t(locale, "invalidDeviceSignature");
-  if (msg === "ACCOUNT_PENDING") return t(locale, "accountPending");
-  if (msg === "ALREADY_CHECKED_IN") return t(locale, "alreadyIn");
-  if (msg === "NOT_CHECKED_IN") return t(locale, "notIn");
-  if (msg === "RATE_LIMITED") return t(locale, "slowDown");
-  if (msg === "OUTSIDE_RADIUS") return t(locale, "mustBeInside");
-  if (msg === "LOW_ACCURACY") return t(locale, "gpsTooCoarse");
-  if (msg === "GPS_ACCURACY_MISSING") return t(locale, "gpsNoAccuracy");
-  if (msg === "TENANT_SUSPENDED") return t(locale, "tenantSuspended");
-  if (msg.startsWith("LOCKED_OUT")) return t(locale, "lockedOut");
-  if (msg === "ON_LEAVE") return t(locale,"onLeaveToday");
-  if (msg === "SITE_NOT_ASSIGNED" || msg === "SITE_NOT_FOUND") return t(locale,"attendanceSite");
-  return t(locale,"attendanceConflict");
-}
-
-function HomeFeed({ locale }: { locale: Locale }) {
-  const news = useQuery({ queryKey: ["htn-announcements-me"], queryFn: () => loadAnnouncements() });
-  const latest = news.data?.rows[0];
-  return (
-    <>
-      {latest ? (
-        <Panel>
-          <Kicker>{t(locale, "announcements")}</Kicker>
-          <p className="font-display text-base font-semibold">{latest.title}</p>
-          <p className="mt-1 text-sm text-muted">{latest.body}</p>
-        </Panel>
-      ) : null}
-      <SurveyList locale={locale} compact />
-    </>
-  );
-}
 
 function SurveyList({ locale, compact }: { locale: Locale; compact?: boolean }) {
   const q = useQuery({ queryKey: ["htn-surveys"], queryFn: () => loadSurveys() });
@@ -121,73 +85,6 @@ function SurveyList({ locale, compact }: { locale: Locale; compact?: boolean }) 
 }
 
 type AttendanceQueue = ReturnType<typeof useAttendanceQueue>;
-
-function AttendanceStatus({
-  queue,
-  locale,
-  sites,
-  recordedShiftSiteName,
-}: {
-  queue: AttendanceQueue;
-  locale: Locale;
-  sites: HomeData["sites"];
-  recordedShiftSiteName: string | null;
-}) {
-  const { item, busy, storageError, refreshFailed } = queue;
-  const receipt = item?.receipt;
-  const rejected = receipt?.outcome === "rejected";
-  const dismissible = rejected && !refreshFailed && !storageError;
-  const queuedSiteName = item
-    ? sites.find((s) => s.id === item.attempt.payload.siteId)?.name ?? null
-    : null;
-  const isCrossSitePending =
-    item?.attempt.payload.type === "check_out" &&
-    recordedShiftSiteName != null &&
-    queuedSiteName != null &&
-    recordedShiftSiteName !== queuedSiteName;
-  function message() {
-    if (storageError) return t(locale, "attendanceStorage");
-    if (!item) return null;
-    if (rejected) {
-      return <span className="text-bad">{t(locale, "attendanceRejected")} {errorCopy(locale, receipt.code ?? "")}</span>;
-    }
-    if (receipt?.outcome === "accepted") {
-      return t(locale, item.attempt.kind === "review" && receipt.code !== "approved"
-        ? "reviewRequestSubmitted" : "confirmed");
-    }
-    if (receipt?.code === "SESSION") return t(locale, "attendanceSession");
-    if (receipt?.code === "RATE_LIMITED") return t(locale, "slowDown");
-    return t(locale, "attendancePending");
-  }
-  return (
-    <>
-      {queue.legacy ? <p className="mb-3 text-sm text-warn">{t(locale, "attendanceLegacy")}</p> : null}
-      {storageError || refreshFailed || item ? (
-        <div className="mb-3 grid gap-2 rounded-lg border border-warn/40 bg-surface p-3 text-sm" role="status">
-          {item ? (
-            <strong>
-              {t(locale, item.attempt.payload.type === "check_in" ? "checkIn" : "checkOut")}
-              {queuedSiteName ? ` · ${queuedSiteName}` : ""}
-              {" · "}{new Date(item.savedAt).toLocaleString(locale)}
-            </strong>
-          ) : null}
-          {isCrossSitePending ? (
-            <span className="text-xs text-muted">
-              {t(locale, "checkedInAtLabel")}: <strong className="text-fg">{recordedShiftSiteName}</strong>
-              {" · "}
-              {t(locale, "checkingOutAtLabel")}: <strong className="text-fg">{queuedSiteName}</strong>
-            </span>
-          ) : null}
-          {message()}
-          {refreshFailed ? <span>{t(locale, "loadError")}</span> : null}
-          <Button variant="outline" disabled={busy} onClick={dismissible ? queue.dismiss : queue.retry}>
-            {t(locale, dismissible ? "close" : "retry")}
-          </Button>
-        </div>
-      ) : null}
-    </>
-  );
-}
 
 export function WorkerApp({
   home,
@@ -324,7 +221,7 @@ export function WorkerApp({
     >
       <main className={`min-w-0 flex-1 px-3.5 pt-3 sm:px-4 ${embedded ? "pb-2" : "pb-24"}`}>
         {tab !== "home" ? (
-          <AttendanceStatus
+          <AttendanceRecoveryBanner
             queue={queue}
             locale={locale}
             sites={home.sites}
@@ -360,11 +257,21 @@ export function WorkerApp({
             selectedSiteId={siteCtx.workSite?.id ?? null}
             onSelectSite={handleWorkspaceSiteChange}
             hideTodaySiteSelect
-            today={tab==="home"}
-            view={tab==="jobs"?"orders":tab==="me"?"orders":tab}
-            jump={k=>setTab(k as Tab)}
+            todayAssignments={siteCtx.selectedSiteAssignments}
+            workSiteName={siteCtx.workSite?.name ?? null}
+            today={tab === "home"}
+            view={tab === "jobs" ? "orders" : tab === "me" ? "orders" : tab}
+            jump={(k) => setTab(k as Tab)}
           />
         </div>
+        {tab === "home" ? (
+          <TodaySecondarySections
+            home={home}
+            locale={locale}
+            siteCtx={siteCtx}
+            onSelectManualSite={handleSelectManualSite}
+          />
+        ) : null}
         {tab==="jobs"&&<JobsTab locale={locale}/>}
         <div hidden={tab !== "reports"}>
           <details>
@@ -476,12 +383,6 @@ function HomeTab({
     mock: pos?.mock,
   });
 
-  const teamLog = useQuery({
-    queryKey: ["htn-team-punches"],
-    queryFn: () => loadTeamPunches(),
-    refetchInterval: 30_000,
-  });
-
   const punch = useMutation({
     networkMode: "always",
     retry: false,
@@ -548,7 +449,6 @@ function HomeTab({
 
   useEffect(() => () => onLockAttendanceSite(null), [onLockAttendanceSite]);
 
-  const otherAssignments = siteCtx.otherAssignments;
   const deviceApproved = home.me.device_approved;
 
   const attendanceState = resolveWorkerAttendanceState({
@@ -584,7 +484,7 @@ function HomeTab({
   const effectiveGpsState = attendanceState.gps.effectiveAdvisoryState;
   const rejectionReasonText =
     attendanceState.sync.state === "rejected" && attendanceState.sync.rejectionCode
-      ? errorCopy(locale, attendanceState.sync.rejectionCode)
+      ? attendanceErrorCopy(locale, attendanceState.sync.rejectionCode)
       : null;
 
   const handlePrimaryAction = () => {
@@ -659,12 +559,14 @@ function HomeTab({
   };
 
   return (
-    <div className="grid min-w-0 gap-3 pb-2">
-      {/* Cohesive state-driven attendance card (site, picker, map, geofence preview, status & single primary action) */}
+    <div className="grid min-w-0 gap-3">
+      {/* Cohesive state-driven attendance card (site, picker, map, active-shift hero / geofence preview, status & single primary action) */}
       <AttendanceCard
         locale={locale}
         siteCtx={siteCtx}
         attendanceState={attendanceState}
+        queue={queue}
+        sites={home.sites}
         pos={pos}
         distanceMeters={dist}
         isCheckedIn={home.isCheckedIn}
@@ -710,41 +612,6 @@ function HomeTab({
           ))}
         </div>
       ) : null}
-
-      {/* Discover other assigned sites today */}
-      {otherAssignments.length > 0 ? (
-        <Panel className="p-3">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
-            {t(locale, "otherAssignedSites")}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {otherAssignments.map((a) => {
-              const canSwitch = !home.isCheckedIn && home.sites.some((s) => s.id === a.site_id);
-              return canSwitch ? (
-                <button
-                  key={a.id}
-                  type="button"
-                  onClick={() => onSelectManualSite(a.site_id)}
-                  className="min-h-9 rounded-lg border border-line bg-elevated px-2.5 py-1.5 text-start text-xs text-fg hover:border-accent"
-                >
-                  <span className="font-semibold">{a.site_name}</span>
-                  {a.task ? <span className="ms-1 text-muted">· {a.task}</span> : null}
-                </button>
-              ) : (
-                <span
-                  key={a.id}
-                  className="rounded-lg border border-line bg-elevated/60 px-2.5 py-1.5 text-xs text-muted"
-                >
-                  <strong className="text-fg">{a.site_name}</strong>
-                  {a.task ? ` · ${a.task}` : ""}
-                </span>
-              );
-            })}
-          </div>
-        </Panel>
-      ) : null}
-
-      <PushNudge locale={locale} />
 
       <Sheet
         open={sitePickerOpen}
@@ -875,49 +742,6 @@ function HomeTab({
           </div>
         </div>
       </Sheet>
-
-      {/* Shift Summary & Recorded Intervals Card */}
-      <ShiftSummaryCard
-        locale={locale}
-        isCheckedIn={attendanceState.activeShift.confirmed}
-        timeline={home.timeline}
-        todayHours={home.todayHours ?? 0}
-      />
-
-      <HomeFeed locale={locale} />
-
-      <section>
-        <Kicker>{t(locale, "todayPunches")}</Kicker>
-        {teamLog.isLoading ? (
-          <Skeleton className="h-32" />
-        ) : (teamLog.data?.rows ?? []).length === 0 ? (
-          <Empty>{t(locale, "emptyTimeline")}</Empty>
-        ) : (
-          <ul className="grid gap-2">
-            {teamLog.data!.rows.map((row) => (
-              <li
-                key={row.id}
-                className="flex items-center justify-between rounded-xl border border-line bg-surface px-3 py-2.5"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{row.full_name}</p>
-                  <p className="font-mono text-xs text-faint">
-                    {row.type === "check_in" ? t(locale, "checkIn") : t(locale, "checkOut")}
-                    {" · "}
-                    {row.site_name}
-                  </p>
-                </div>
-                <div className="shrink-0 text-end">
-                  <p className="font-mono text-xs text-muted">
-                    {new Date(row.actual_time ?? row.created_at).toLocaleTimeString()}
-                  </p>
-                  <p className="font-mono text-xs text-faint">{Math.round(row.distance_meters)} m</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
 
       {/* Attendance Review Request Sheet */}
       <Sheet

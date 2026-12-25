@@ -27,6 +27,12 @@ import type {
 } from "@/lib/worker-attendance-state";
 import { GeofencePreview } from "./geofence-preview";
 import { ExpandedMapPanel } from "./expanded-map-panel";
+import { ActiveShiftTimer } from "./active-shift-timer";
+import { AttendanceRecoveryBanner } from "./attendance-recovery-banner";
+import type { HomeData } from "@/lib/server/field";
+import type { useAttendanceQueue } from "@/lib/use-attendance-queue";
+
+type AttendanceQueue = ReturnType<typeof useAttendanceQueue>;
 
 function toneStyles(tone: AttendanceTone): {
   pillBg: string;
@@ -130,6 +136,8 @@ export function AttendanceCard({
   locale,
   siteCtx,
   attendanceState,
+  queue,
+  sites,
   pos,
   distanceMeters,
   isCheckedIn,
@@ -147,6 +155,8 @@ export function AttendanceCard({
   locale: Locale;
   siteCtx: ResolvedWorkerSiteContext;
   attendanceState: WorkerAttendancePresentation;
+  queue: AttendanceQueue;
+  sites: HomeData["sites"];
   pos: GpsReading | null;
   distanceMeters: number | null;
   isCheckedIn: boolean;
@@ -167,7 +177,6 @@ export function AttendanceCard({
   const site = siteCtx.attendanceSite;
   const recordedShiftSite = siteCtx.recordedShiftSite;
   const isCrossSiteCheckout = siteCtx.isCrossSiteCheckout;
-  const primaryAssignment = siteCtx.attendanceSiteAssignments[0] ?? null;
 
   const canShowMap =
     site != null && Number.isFinite(site.lat) && Number.isFinite(site.lng);
@@ -196,13 +205,19 @@ export function AttendanceCard({
         : t(locale, "attendanceRejected");
     }
     if (cardState === "accepted_refreshing") return t(locale, "acceptedRefreshingHint");
-    if (cardState === "synchronizing") return t(locale, "syncingHint");
-    if (cardState === "waiting_for_connection") {
-      return sync.hasPendingLocalCheckIn
-        ? t(locale, "offlineNotConfirmedHint")
-        : t(locale, "waitingConnectionHint");
+    if (cardState === "synchronizing") {
+      return `${t(locale, "syncingHint")} ${t(locale, "serverTimeNote")}`;
     }
-    if (cardState === "saved_on_device") return t(locale, "offlineNotConfirmedHint");
+    if (cardState === "waiting_for_connection") {
+      return `${
+        sync.hasPendingLocalCheckIn
+          ? t(locale, "offlineNotConfirmedHint")
+          : t(locale, "waitingConnectionHint")
+      } ${t(locale, "serverTimeNote")}`;
+    }
+    if (cardState === "saved_on_device") {
+      return `${t(locale, "offlineNotConfirmedHint")} ${t(locale, "serverTimeNote")}`;
+    }
     if (cardState === "refresh_failed") return t(locale, "loadError");
     if (cardState === "device_pending") return t(locale, "pendingDeviceBody");
     if (cardState === "awaiting_checkout_review") return t(locale, "pendingReviewRequest");
@@ -357,6 +372,15 @@ export function AttendanceCard({
       })
     : null;
 
+  const activeGpsSummary =
+    activeShift.confirmed && gps.distanceFromCenterMeters != null && gps.accuracyMeters != null
+      ? `${gps.distanceFromCenterMeters} m ${t(locale, "distanceFromCenterShort")} · ±${gps.accuracyMeters} m`
+      : null;
+
+  const hasCoexistingCheckoutSync =
+    activeShift.confirmed && sync.hasPendingLocalCheckOut;
+  const showCoexistingRecoveryBanner = hasCoexistingCheckoutSync || queue.legacy;
+
   return (
     <section
       aria-label={t(locale, "siteAttendance")}
@@ -408,10 +432,6 @@ export function AttendanceCard({
         </div>
       </div>
 
-      {primaryAssignment?.task ? (
-        <p className="mt-1 truncate text-xs text-muted">{primaryAssignment.task}</p>
-      ) : null}
-
       {/* Dual-site cross-site check-out notice */}
       {isCrossSiteCheckout && recordedShiftSite && site ? (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn/35 bg-[var(--wk-warn-soft)] px-3 py-2 text-xs">
@@ -432,20 +452,29 @@ export function AttendanceCard({
         </div>
       ) : null}
 
-      {/* Architectural SVG geofence preview (collapsed when expanded Leaflet map is open) */}
+      {/* Active shift hero timer OR architectural SVG geofence preview (collapsed when expanded map is open) */}
       {cardState !== "no_sites" && !mapOpen ? (
         <div className="mt-3">
-          <GeofencePreview
-            locale={locale}
-            site={site}
-            pos={pos}
-            distanceMeters={distanceMeters}
-            attendanceState={attendanceState}
-          />
+          {activeShift.confirmed ? (
+            <ActiveShiftTimer
+              locale={locale}
+              startedAtIso={activeShift.checkedInAtIso}
+              startTimeReliable={!activeShift.startTimeUnavailable && activeShift.checkedInAtIso != null}
+              gpsSummary={activeGpsSummary}
+            />
+          ) : (
+            <GeofencePreview
+              locale={locale}
+              site={site}
+              pos={pos}
+              distanceMeters={distanceMeters}
+              attendanceState={attendanceState}
+            />
+          )}
         </div>
       ) : null}
 
-      {/* Lazy-mounted Leaflet expanded map (loads 0 tiles until View map is tapped) */}
+      {/* Lazy-mounted MapLibre expanded map (loads 0 tiles until View map is tapped) */}
       <ExpandedMapPanel
         open={mapOpen}
         locale={locale}
@@ -458,49 +487,52 @@ export function AttendanceCard({
         onClose={() => setMapOpen(false)}
       />
 
-      {/* Status pill + factual telemetry */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <span
-          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold"
-          style={{ background: styles.pillBg, color: styles.pillText }}
-        >
-          {renderStatusIcon()}
-          <span>{statusLabel(locale, cardState, gps.status)}</span>
-        </span>
+      {/* Status pill + factual telemetry (hidden when ActiveShiftTimer or coexisting recovery banner already owns the status header) */}
+      {!(activeShift.confirmed && cardState === "ready_check_out" && !mapOpen) &&
+      !hasCoexistingCheckoutSync ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold"
+            style={{ background: styles.pillBg, color: styles.pillText }}
+          >
+            {renderStatusIcon()}
+            <span>{statusLabel(locale, cardState, gps.status)}</span>
+          </span>
 
-        {activeShift.confirmed && checkedInTimeStr ? (
-          <span className="text-xs font-medium text-muted">
-            {t(locale, "checkIn")} ·{" "}
-            <span dir="ltr" className="wk-num text-fg">
-              {checkedInTimeStr}
+          {activeShift.confirmed && checkedInTimeStr ? (
+            <span className="text-xs font-medium text-muted">
+              {t(locale, "checkIn")} ·{" "}
+              <span dir="ltr" className="wk-num text-fg">
+                {checkedInTimeStr}
+              </span>
             </span>
-          </span>
-        ) : gps.distanceFromCenterMeters != null && !attendanceState.isBlockedOrRecovering ? (
-          <span className="text-xs text-muted">
-            <span dir="ltr" className="wk-num font-semibold text-fg">
-              {gps.distanceFromCenterMeters} m
-            </span>{" "}
-            {t(locale, "distanceFromCenterShort")}
-          </span>
-        ) : null}
-      </div>
-
-      {/* Coexisting active shift notice when a check-out is queued offline/syncing */}
-      {activeShift.confirmed && sync.hasPendingLocalCheckOut && activeShift.recordedSiteName ? (
-        <p className="mt-2 rounded-lg border border-line bg-elevated px-2.5 py-1.5 text-xs text-muted">
-          <strong className="text-fg">{t(locale, "statusActiveShift")}:</strong>{" "}
-          {activeShift.recordedSiteName}
-          {checkedInTimeStr ? (
-            <span dir="ltr" className="wk-num">
-              {" "}
-              ({checkedInTimeStr})
+          ) : gps.distanceFromCenterMeters != null && !attendanceState.isBlockedOrRecovering ? (
+            <span className="text-xs text-muted">
+              <span dir="ltr" className="wk-num font-semibold text-fg">
+                {gps.distanceFromCenterMeters} m
+              </span>{" "}
+              {t(locale, "distanceFromCenterShort")}
             </span>
           ) : null}
-        </p>
+        </div>
       ) : null}
 
-      {/* Concise supporting guidance */}
-      {support ? (
+      {/* Coexisting confirmed active shift + pending offline check-out / legacy queue notice */}
+      {showCoexistingRecoveryBanner ? (
+        <div className="mt-2.5">
+          <AttendanceRecoveryBanner
+            compact
+            hideAction={hasCoexistingCheckoutSync}
+            queue={queue}
+            locale={locale}
+            sites={sites}
+            recordedShiftSiteName={recordedShiftSite?.name ?? null}
+          />
+        </div>
+      ) : null}
+
+      {/* Concise supporting guidance (omitted when coexisting recovery banner already explains the queued check-out) */}
+      {support && !hasCoexistingCheckoutSync ? (
         <p className="mt-2 text-xs leading-relaxed text-muted">{support}</p>
       ) : null}
 

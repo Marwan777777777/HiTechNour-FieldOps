@@ -18,7 +18,7 @@ import { operations, saveOperation, sitePhoto, type Operations } from "@/lib/ser
 import { compressImage } from "@/lib/compress-image";
 import { Button } from "./ui/button";
 import { Sheet } from "./ui/sheet";
-import type { Locale } from "@/lib/i18n";
+import { type Locale, t } from "@/lib/i18n";
 
 const names: Record<string, string> = {
   overview: "Overview|نظرة عامة",
@@ -528,6 +528,19 @@ function draftKey(action: string, site: number, rowId: unknown) {
   return `${action}:${site}:${Number(rowId || 0)}`;
 }
 
+function hasMeaningfulDraft(draft: DraftFields | undefined, action: string): boolean {
+  if (!draft) return false;
+  const textKeys =
+    action === "report"
+      ? ["work", "issues", "materials", "manpower", "next_day"]
+      : action === "expense"
+        ? ["amount", "description"]
+        : action === "block"
+          ? ["title", "description", "responsible", "affected"]
+          : Object.keys(draft);
+  return textKeys.some((k) => (draft[k] ?? "").trim().length > 0);
+}
+
 function Form({
   editor: e,
   draft,
@@ -782,6 +795,14 @@ function Form({
     </Sheet>
   );
 }
+export type TodayAssignmentSummary = {
+  id: number;
+  site_id: number;
+  site_name: string;
+  task?: string | null;
+  notes?: string | null;
+};
+
 export function Workspace({
   locale,
   owner,
@@ -789,6 +810,8 @@ export function Workspace({
   selectedSiteId,
   onSelectSite,
   hideTodaySiteSelect = false,
+  todayAssignments = [],
+  workSiteName = null,
   view = "overview",
   mobile = false,
   today = false,
@@ -798,6 +821,8 @@ export function Workspace({
   selectedSiteId?: number | null;
   onSelectSite?: (siteId: number) => void;
   hideTodaySiteSelect?: boolean;
+  todayAssignments?: TodayAssignmentSummary[];
+  workSiteName?: string | null;
   view?: string;
   mobile?: boolean;
   today?: boolean;
@@ -838,9 +863,36 @@ export function Workspace({
     choose(nextSiteId);
     onSelectSite?.(nextSiteId);
   };
-  if (!d || d.userId !== owner) return <Load q={q} locale={locale} />;
+  if (!d || d.userId !== owner) {
+    if (today && mobile) {
+      return (
+        <section className="wk-card mt-3 p-3.5 text-xs text-muted" role="status">
+          {q.isPaused
+            ? ar
+              ? "أعد الاتصال لعرض عمل اليوم"
+              : "Reconnect to load today's work"
+            : q.isError
+              ? (
+                  <button
+                    type="button"
+                    onClick={() => q.refetch()}
+                    className="font-semibold text-accent underline underline-offset-4"
+                  >
+                    {ar ? "تعذر تحميل المهام · أعد المحاولة" : "Unable to load work · Retry"}
+                  </button>
+                )
+              : ar
+                ? "جارٍ تحميل عمل اليوم…"
+                : "Loading today's work…"}
+        </section>
+      );
+    }
+    return <Load q={q} locale={locale} />;
+  }
   if (doc) return <DocumentView r={doc} locale={locale} close={() => read(undefined)} />;
   const s = d.sites.find((x) => x.id === site) ?? d.sites[0],
+    selectedPermittedSite =
+      selectedSiteId != null ? (d.sites.find((x) => x.id === selectedSiteId) ?? null) : (s ?? null),
     current = (x: { site_id: number }) => x.site_id === s?.id;
   const orders = d.orders.filter(current),
     items = d.items.filter(current),
@@ -849,8 +901,9 @@ export function Workspace({
     photos = d.photos.filter(current);
   const reports = d.reports.filter((x) => history || !s || current(x)),
     expenses = d.expenses.filter((x) => history || !s || current(x));
-  const start = (action: string, row: Record<string, unknown> = {}) => {
-    if (s) edit({ action, row, site: s.id, event: crypto.randomUUID() });
+  const start = (action: string, row: Record<string, unknown> = {}, explicitSiteId?: number) => {
+    const targetSiteId = explicitSiteId ?? s?.id;
+    if (targetSiteId) edit({ action, row, site: targetSiteId, event: crypto.randomUUID() });
   };
   const add = (action: string) => (
     <Button onClick={() => start(action)}>
@@ -883,22 +936,28 @@ export function Workspace({
       </div>
     </article>
   );
+  const todayTargetSite = today && mobile ? selectedPermittedSite : s;
   const dateTasks = d.orders.filter(
     (x) =>
       x.assignee_id === owner &&
       x.status !== "done" &&
       (!x.due_date || x.due_date <= d.today) &&
-      (!s || x.site_id === s.id),
+      (todayTargetSite ? x.site_id === todayTargetSite.id : selectedSiteId == null),
   );
-  const otherDateTasksCount = s
+  const otherDateTasksCount = todayTargetSite
     ? d.orders.filter(
         (x) =>
           x.assignee_id === owner &&
           x.status !== "done" &&
           (!x.due_date || x.due_date <= d.today) &&
-          x.site_id !== s.id,
+          x.site_id !== todayTargetSite.id,
       ).length
-    : 0;
+    : d.orders.filter(
+        (x) =>
+          x.assignee_id === owner &&
+          x.status !== "done" &&
+          (!x.due_date || x.due_date <= d.today),
+      ).length;
   const total = (status: string) =>
     expenses
       .filter((x) => x.status === status)
@@ -944,6 +1003,242 @@ export function Workspace({
     </article>
   );
   let content: ReactNode;
+  if (today && mobile) {
+    const permittedSite = selectedPermittedSite;
+    const displaySiteName = workSiteName ?? permittedSite?.name ?? null;
+    const siteReportsToday = permittedSite
+      ? d.reports
+          .filter((x) => x.site_id === permittedSite.id && x.user_id === owner && x.day === d.today)
+          .sort((a, b) => b.version - a.version)
+      : [];
+    const latestReportToday = siteReportsToday[0] ?? null;
+    const editableReportToday =
+      latestReportToday && ["draft", "returned"].includes(latestReportToday.status)
+        ? latestReportToday
+        : null;
+    const submittedReportToday =
+      latestReportToday && ["submitted", "approved"].includes(latestReportToday.status)
+        ? latestReportToday
+        : null;
+
+    const reportDraftKey = permittedSite
+      ? draftKey("report", permittedSite.id, editableReportToday?.id ?? 0)
+      : "";
+    const expenseDraftKey = permittedSite ? draftKey("expense", permittedSite.id, 0) : "";
+    const blockDraftKey = permittedSite ? draftKey("block", permittedSite.id, 0) : "";
+
+    const hasReportLocalDraft = Boolean(
+      permittedSite && hasMeaningfulDraft(drafts[reportDraftKey], "report"),
+    );
+    const hasExpenseLocalDraft = Boolean(
+      permittedSite && hasMeaningfulDraft(drafts[expenseDraftKey], "expense"),
+    );
+    const hasBlockLocalDraft = Boolean(
+      permittedSite && hasMeaningfulDraft(drafts[blockDraftKey], "block"),
+    );
+
+    const reportBadge =
+      editableReportToday?.status === "returned"
+        ? t(locale, "quickActionReturnedBadge")
+        : editableReportToday || hasReportLocalDraft
+          ? t(locale, "quickActionDraftBadge")
+          : submittedReportToday
+            ? t(locale, "quickActionSubmittedBadge")
+            : null;
+
+    const openDailyReport = () => {
+      if (!permittedSite) return;
+      if (editableReportToday) {
+        start("report", { ...editableReportToday, ...editableReportToday.snapshot }, permittedSite.id);
+        return;
+      }
+      if (submittedReportToday && !hasReportLocalDraft) {
+        jump?.("reports");
+        return;
+      }
+      start("report", {}, permittedSite.id);
+    };
+
+    const visibleAssignments = todayAssignments.filter((a) => Boolean(a.task || a.notes));
+
+    return (
+      <div className="mt-3 min-w-0">
+        {(q.isError || q.isPaused) && (
+          <div className="mb-2">
+            <Load q={q} locale={locale} />
+          </div>
+        )}
+        <section
+          aria-label={t(locale, "todaysWorkTitle")}
+          className="wk-card min-w-0 overflow-hidden p-3.5 shadow-sm sm:p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="truncate font-display text-sm font-bold text-fg">
+                {t(locale, "todaysWorkTitle")}
+              </h2>
+              {displaySiteName ? (
+                <span className="max-w-[140px] truncate rounded-md border border-line bg-elevated px-2 py-0.5 text-[11px] font-medium text-muted">
+                  {displaySiteName}
+                </span>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={() => jump?.("jobs")}
+              className="inline-flex min-h-9 shrink-0 items-center gap-1 text-xs font-semibold text-accent underline-offset-4 hover:underline"
+            >
+              <span>{t(locale, "allTasksLink")}</span>
+              <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
+            </button>
+          </div>
+
+          {/* Selected-site assignments & due work orders */}
+          <div className="mt-2.5 grid gap-1.5">
+            {visibleAssignments.map((a) => (
+              <div
+                key={`assign-${a.id}`}
+                className="rounded-xl border border-line bg-elevated/70 px-3 py-2 text-xs"
+              >
+                {a.task ? <p className="font-semibold text-fg">{a.task}</p> : null}
+                {a.notes ? <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{a.notes}</p> : null}
+              </div>
+            ))}
+
+            {dateTasks.map((x) => (
+              <button
+                key={x.id}
+                type="button"
+                onClick={() => start("task", x, x.site_id)}
+                className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-line bg-elevated/55 px-3 py-2 text-start text-xs transition-colors hover:border-line-strong"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <CheckCheck className="size-4 shrink-0 text-accent" aria-hidden />
+                  <span className="min-w-0">
+                    <span className="block truncate font-semibold text-fg">{x.title}</span>
+                    {x.zone || x.due_date ? (
+                      <span className="block truncate text-[11px] text-muted">
+                        {[x.zone, x.due_date].filter(Boolean).join(" · ")}
+                      </span>
+                    ) : null}
+                  </span>
+                </span>
+                <span className="shrink-0 whitespace-nowrap">
+                  <Tag l={l} value={x.status} />
+                </span>
+              </button>
+            ))}
+
+            {visibleAssignments.length === 0 && dateTasks.length === 0 ? (
+              <p className="py-1 text-xs text-muted">{t(locale, "noTasksForSiteToday")}</p>
+            ) : null}
+
+            {otherDateTasksCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => jump?.("jobs")}
+                className="inline-flex min-h-8 items-center gap-1 self-start text-[11px] font-semibold text-accent underline-offset-4 hover:underline"
+              >
+                {ar
+                  ? `+${otherDateTasksCount} مهام في مواقع أخرى`
+                  : `+${otherDateTasksCount} task(s) at other sites`}
+              </button>
+            ) : null}
+          </div>
+
+          {/* Compact permission-aware operational quick actions */}
+          <div className="mt-3 border-t border-line/70 pt-3">
+            {permittedSite ? (
+              <div
+                className="grid grid-cols-3 gap-2"
+                role="group"
+                aria-label={t(locale, "quickActionsLabel")}
+              >
+                <button
+                  type="button"
+                  onClick={openDailyReport}
+                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-line bg-elevated px-1.5 py-2 text-center transition-colors hover:border-accent active:scale-[0.99]"
+                >
+                  {reportBadge ? (
+                    <span className="absolute top-1 end-1 rounded bg-[var(--wk-action-soft)] px-1 py-0.2 text-[9px] font-bold text-accent">
+                      {reportBadge}
+                    </span>
+                  ) : null}
+                  <FileText className="size-4 shrink-0 text-accent" aria-hidden />
+                  <span className="w-full truncate text-[11px] font-semibold text-fg">
+                    {t(locale, "quickActionDailyReport")}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => start("expense", {}, permittedSite.id)}
+                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-line bg-elevated px-1.5 py-2 text-center transition-colors hover:border-accent active:scale-[0.99]"
+                >
+                  {hasExpenseLocalDraft ? (
+                    <span className="absolute top-1 end-1 rounded bg-[var(--wk-action-soft)] px-1 py-0.2 text-[9px] font-bold text-accent">
+                      {t(locale, "quickActionDraftBadge")}
+                    </span>
+                  ) : null}
+                  <Receipt className="size-4 shrink-0 text-accent" aria-hidden />
+                  <span className="w-full truncate text-[11px] font-semibold text-fg">
+                    {t(locale, "quickActionExpense")}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => start("block", {}, permittedSite.id)}
+                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-line bg-elevated px-1.5 py-2 text-center transition-colors hover:border-warn active:scale-[0.99]"
+                >
+                  {hasBlockLocalDraft ? (
+                    <span className="absolute top-1 end-1 rounded bg-[var(--wk-warn-soft)] px-1 py-0.2 text-[9px] font-bold text-warn">
+                      {t(locale, "quickActionDraftBadge")}
+                    </span>
+                  ) : null}
+                  <TriangleAlert className="size-4 shrink-0 text-warn" aria-hidden />
+                  <span className="w-full truncate text-[11px] font-semibold text-fg">
+                    {t(locale, "quickActionBlocker")}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-line bg-elevated/60 px-3 py-2.5 text-xs text-muted">
+                <p className="leading-relaxed">{t(locale, "quickActionsNotPermitted")}</p>
+                {d.sites[0] ? (
+                  <button
+                    type="button"
+                    onClick={() => handleChooseSite(d.sites[0].id)}
+                    className="mt-1.5 inline-flex min-h-8 items-center gap-1 font-semibold text-accent underline underline-offset-4"
+                  >
+                    {t(locale, "switchToAssignedSite")} {d.sites[0].name}
+                  </button>
+                ) : null}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {editor && (
+          <Form
+            editor={editor}
+            draft={drafts[draftKey(editor.action, editor.site, editor.row.id)]}
+            onDraftChange={(k, next) => setDrafts((prev) => ({ ...prev, [k]: next }))}
+            onDraftClear={(k) =>
+              setDrafts((prev) => {
+                const copy = { ...prev };
+                delete copy[k];
+                return copy;
+              })
+            }
+            d={d}
+            close={() => edit(undefined)}
+            locale={locale}
+          />
+        )}
+      </div>
+    );
+  }
   if (today)
     content = (
       <>
@@ -1027,7 +1322,9 @@ export function Workspace({
                   <strong>
                     {x.amount.toFixed(2)} EGP · {l(x.category)}
                   </strong>
+                  <span className="shrink-0 whitespace-nowrap">
                   <Tag l={l} value={x.status} />
+                </span>
                 </div>
                 <small>
                   {x.site_name} · {x.engineer} · {x.day}
@@ -1159,7 +1456,9 @@ export function Workspace({
                   {x.status === "open" ? (
                     <span className="ops-tag text-warn">{ar ? "مفتوح" : "Open"}</span>
                   ) : (
-                    <Tag l={l} value={x.status} />
+                    <span className="shrink-0 whitespace-nowrap">
+                  <Tag l={l} value={x.status} />
+                </span>
                   )}
                 </div>
                 <small>
