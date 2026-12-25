@@ -20,6 +20,11 @@ export type SiteSelectionSource =
   | "fallback"
   | "none";
 
+export type PendingAttendanceTarget = {
+  type: "check_in" | "check_out";
+  siteId: number;
+};
+
 export type WorkerSiteSelectionInput = {
   scope: SiteChoiceScope;
   sites: Site[];
@@ -30,6 +35,8 @@ export type WorkerSiteSelectionInput = {
   manualChoice: ScopedSiteChoice | null;
   checkoutOverride: ScopedSiteChoice | null;
   browseChoice: ScopedSiteChoice | null;
+  /** Authoritative site from an unresolved IndexedDB attendance attempt (survives app reload). */
+  pendingAttempt?: PendingAttendanceTarget | null;
   /** Non-null while a submission or confirmation is in progress so GPS updates cannot switch the target site. */
   lockedAttendanceSiteId: number | null;
 };
@@ -178,6 +185,7 @@ export function resolveWorkerSiteSelection(
     manualChoice,
     checkoutOverride,
     browseChoice,
+    pendingAttempt = null,
     lockedAttendanceSiteId,
   } = input;
 
@@ -271,9 +279,26 @@ export function resolveWorkerSiteSelection(
     }
   }
 
-  // Freeze target site while a submission or confirmation is in progress so
-  // arriving GPS updates cannot switch the site underneath the worker.
-  if (lockedAttendanceSiteId != null) {
+  // An unresolved attempt already persisted in IndexedDB is authoritative for
+  // the attendance target across app reloads (e.g. an offline cross-site check-out).
+  const pendingSite = pendingAttempt ? findSite(pendingAttempt.siteId) : null;
+  if (pendingSite) {
+    attendanceSite = pendingSite;
+    needsVisibleChoice = false;
+    if (isCheckedIn && recordedShiftSite && pendingAttempt?.type === "check_out") {
+      if (pendingSite.id !== recordedShiftSite.id) {
+        attendanceSource = "cross_site_checkout";
+        isCrossSiteCheckout = true;
+      } else {
+        attendanceSource = "active_shift";
+        isCrossSiteCheckout = false;
+      }
+    } else if (!isCheckedIn) {
+      attendanceSource = "manual";
+    }
+  } else if (lockedAttendanceSiteId != null) {
+    // Freeze target site while a submission or confirmation is in progress so
+    // arriving GPS updates cannot switch the site underneath the worker.
     const lockedSite = findSite(lockedAttendanceSiteId);
     if (lockedSite && lockedSite.id !== attendanceSite?.id) {
       attendanceSite = lockedSite;

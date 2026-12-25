@@ -120,11 +120,29 @@ function SurveyList({ locale, compact }: { locale: Locale; compact?: boolean }) 
 
 type AttendanceQueue = ReturnType<typeof useAttendanceQueue>;
 
-function AttendanceStatus({ queue, locale }: { queue: AttendanceQueue; locale: Locale }) {
+function AttendanceStatus({
+  queue,
+  locale,
+  sites,
+  recordedShiftSiteName,
+}: {
+  queue: AttendanceQueue;
+  locale: Locale;
+  sites: HomeData["sites"];
+  recordedShiftSiteName: string | null;
+}) {
   const { item, busy, storageError, refreshFailed } = queue;
   const receipt = item?.receipt;
   const rejected = receipt?.outcome === "rejected";
   const dismissible = rejected && !refreshFailed && !storageError;
+  const queuedSiteName = item
+    ? sites.find((s) => s.id === item.attempt.payload.siteId)?.name ?? null
+    : null;
+  const isCrossSitePending =
+    item?.attempt.payload.type === "check_out" &&
+    recordedShiftSiteName != null &&
+    queuedSiteName != null &&
+    recordedShiftSiteName !== queuedSiteName;
   function message() {
     if (storageError) return t(locale, "attendanceStorage");
     if (!item) return null;
@@ -147,8 +165,16 @@ function AttendanceStatus({ queue, locale }: { queue: AttendanceQueue; locale: L
           {item ? (
             <strong>
               {t(locale, item.attempt.payload.type === "check_in" ? "checkIn" : "checkOut")}
+              {queuedSiteName ? ` · ${queuedSiteName}` : ""}
               {" · "}{new Date(item.savedAt).toLocaleString(locale)}
             </strong>
+          ) : null}
+          {isCrossSitePending ? (
+            <span className="text-xs text-muted">
+              {t(locale, "checkedInAtLabel")}: <strong className="text-fg">{recordedShiftSiteName}</strong>
+              {" · "}
+              {t(locale, "checkingOutAtLabel")}: <strong className="text-fg">{queuedSiteName}</strong>
+            </span>
           ) : null}
           {message()}
           {refreshFailed ? <span>{t(locale, "loadError")}</span> : null}
@@ -215,6 +241,17 @@ export function WorkerApp({
     }
   }, [home.isCheckedIn]);
 
+  const pendingAttempt = useMemo(
+    () =>
+      queue.item
+        ? {
+            type: queue.item.attempt.payload.type,
+            siteId: queue.item.attempt.payload.siteId,
+          }
+        : null,
+    [queue.item],
+  );
+
   const siteCtx = useMemo(
     () =>
       resolveWorkerSiteSelection({
@@ -227,6 +264,7 @@ export function WorkerApp({
         manualChoice,
         checkoutOverride,
         browseChoice,
+        pendingAttempt,
         lockedAttendanceSiteId,
       }),
     [
@@ -239,6 +277,7 @@ export function WorkerApp({
       manualChoice,
       checkoutOverride,
       browseChoice,
+      pendingAttempt,
       lockedAttendanceSiteId,
     ],
   );
@@ -285,7 +324,12 @@ export function WorkerApp({
   return (
     <div className={`mx-auto flex max-w-lg flex-col ${embedded ? "" : "min-h-dvh"}`}>
       <main className={`flex-1 overflow-auto px-4 pt-4 ${embedded ? "pb-4" : "pb-24"}`}>
-        <AttendanceStatus queue={queue} locale={locale} />
+        <AttendanceStatus
+          queue={queue}
+          locale={locale}
+          sites={home.sites}
+          recordedShiftSiteName={siteCtx.recordedShiftSite?.name ?? null}
+        />
         {tab==="home"&&<>
         <div className="ops mb-4"><div className="ops-row"><h1>{locale==="ar"?"مرحبًا،":"Hello,"} {home.me.full_name.split(" ")[0]}</h1>
         <small>{queue.blocked?(locale==="ar"?"حالة المزامنة قيد المتابعة":"Sync needs attention"):(locale==="ar"?"لا توجد حركات معلقة":"No pending punches")}</small></div>
@@ -300,7 +344,7 @@ export function WorkerApp({
           onSelectCheckoutSite={handleSelectCheckoutSite}
           onLockAttendanceSite={setLockedAttendanceSiteId}
         /></>}
-        {tab!=="me"&&(
+        <div hidden={tab === "me"}>
           <Workspace
             locale={locale}
             owner={home.me.user_id}
@@ -310,12 +354,22 @@ export function WorkerApp({
             onSelectSite={handleWorkspaceSiteChange}
             hideTodaySiteSelect
             today={tab==="home"}
-            view={tab==="jobs"?"orders":tab}
+            view={tab==="jobs"?"orders":tab==="me"?"orders":tab}
             jump={k=>setTab(k as Tab)}
           />
-        )}
+        </div>
         {tab==="jobs"&&<JobsTab locale={locale}/>}
-        {tab==="reports"&&<details><summary className="ops-link">{locale==="ar"?"تقارير ميدانية أخرى":"Other field reports"}</summary><ReportsTab home={home} locale={locale} selectedSiteId={siteCtx.workSite?.id ?? null}/></details>}
+        <div hidden={tab !== "reports"}>
+          <details>
+            <summary className="ops-link">{locale==="ar"?"تقارير ميدانية أخرى":"Other field reports"}</summary>
+            <ReportsTab
+              home={home}
+              locale={locale}
+              selectedSiteId={siteCtx.workSite?.id ?? null}
+              active={tab === "reports"}
+            />
+          </details>
+        </div>
         {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale}/></details></>}
       </main>
       <nav className={`${embedded ? "relative" : "fixed inset-x-0 bottom-0 z-20"} border-t border-line bg-bg/95 pb-[env(safe-area-inset-bottom)] backdrop-blur`}>
@@ -1284,10 +1338,12 @@ function ReportsTab({
   home,
   locale,
   selectedSiteId,
+  active,
 }: {
   home: HomeData;
   locale: Locale;
   selectedSiteId: number | null;
+  active: boolean;
 }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -1295,14 +1351,26 @@ function ReportsTab({
   const [category, setCategory] = useState("camera");
   const [priority, setPriority] = useState<"low" | "normal" | "high" | "urgent">("normal");
   const [photo, setPhoto] = useState<string | null>(null);
-  const q = useQuery({ queryKey: ["htn-reports"], queryFn: () => loadReports() });
+  const [draftSiteId, setDraftSiteId] = useState<number | undefined>(
+    selectedSiteId ?? home.sites[0]?.id,
+  );
+  const hasDraft = Boolean(title.trim() || body.trim() || photo);
+
+  // Follow selectedSiteId while the form is empty; once typing starts, lock the draft's target site.
+  useEffect(() => {
+    if (hasDraft) return;
+    setDraftSiteId(selectedSiteId ?? home.sites[0]?.id);
+  }, [hasDraft, selectedSiteId, home.sites]);
+
+  const targetSite = home.sites.find((s) => s.id === draftSiteId) ?? home.sites[0];
+  const q = useQuery({ queryKey: ["htn-reports"], queryFn: () => loadReports(), enabled: active });
   const submit = useMutation({
     mutationFn: () =>
       submitReport({
         data: {
           title,
           body,
-          siteId: selectedSiteId ?? home.sites[0]?.id,
+          siteId: targetSite?.id,
           kind,
           category: kind === "site_issue" ? category : null,
           priority,
@@ -1314,6 +1382,7 @@ function ReportsTab({
       setTitle("");
       setBody("");
       setPhoto(null);
+      setDraftSiteId(selectedSiteId ?? home.sites[0]?.id);
       void q.refetch();
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
@@ -1323,6 +1392,12 @@ function ReportsTab({
       <SurveyList locale={locale} />
       <Panel>
         <Kicker>{t(locale, "reports")}</Kicker>
+        {targetSite ? (
+          <div className="mb-2 flex items-center justify-between rounded-lg border border-line bg-elevated px-3 py-2 text-xs">
+            <span className="text-muted">{t(locale, "site")}</span>
+            <strong className="text-fg">{targetSite.name}</strong>
+          </div>
+        ) : null}
         <div className="mb-2 grid grid-cols-2 gap-2">
           <select
             className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm"

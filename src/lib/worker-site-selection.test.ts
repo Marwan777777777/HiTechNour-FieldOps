@@ -359,4 +359,46 @@ describe("worker site selection — discovery regression & priority rules", () =
     assert.equal(noSites.attendanceSource, "none");
     assert.equal(noSites.workSite, null);
   });
+
+  it("preserves confirmed cross-site check-out site after offline app reopen from pending IndexedDB attempt", () => {
+    // App reopened offline: checkoutOverride is null in memory, GPS is back near Atlas Tower,
+    // but IndexedDB still holds the confirmed cross-site check-out for Delta Plaza.
+    const reopened = resolveWorkerSiteSelection({
+      scope: SCOPE_DAY1,
+      sites: [ATLAS_TOWER, DELTA_PLAZA],
+      todayAssign: [ATLAS_ASSIGNMENT, DELTA_ASSIGNMENT],
+      isCheckedIn: true,
+      openSiteId: ATLAS_TOWER.id,
+      pos: { lat: ATLAS_TOWER.lat, lng: ATLAS_TOWER.lng },
+      manualChoice: null,
+      checkoutOverride: null,
+      browseChoice: null,
+      pendingAttempt: { type: "check_out", siteId: DELTA_PLAZA.id },
+      lockedAttendanceSiteId: null,
+    });
+
+    assert.equal(reopened.recordedShiftSite?.id, ATLAS_TOWER.id);
+    assert.equal(reopened.attendanceSite?.id, DELTA_PLAZA.id);
+    assert.equal(reopened.attendanceSource, "cross_site_checkout");
+    assert.equal(reopened.isCrossSiteCheckout, true);
+  });
+
+  it("preserves queued check-in site after offline app reopen even if GPS is nearer another site", () => {
+    const reopened = resolveWorkerSiteSelection({
+      scope: SCOPE_DAY1,
+      sites: [ATLAS_TOWER, DELTA_PLAZA],
+      todayAssign: [ATLAS_ASSIGNMENT, DELTA_ASSIGNMENT],
+      isCheckedIn: false,
+      openSiteId: null,
+      pos: { lat: DELTA_PLAZA.lat, lng: DELTA_PLAZA.lng },
+      manualChoice: null,
+      checkoutOverride: null,
+      browseChoice: null,
+      pendingAttempt: { type: "check_in", siteId: ATLAS_TOWER.id },
+      lockedAttendanceSiteId: null,
+    });
+
+    assert.equal(reopened.attendanceSite?.id, ATLAS_TOWER.id);
+    assert.equal(reopened.needsVisibleChoice, false);
+  });
 });

@@ -522,13 +522,25 @@ function DocumentView({ r, locale, close }: { r: Report; locale: Locale; close: 
 }
 
 type Editor = { action: string; row: Record<string, unknown>; event: string; site: number };
+type DraftFields = Record<string, string>;
+
+function draftKey(action: string, site: number, rowId: unknown) {
+  return `${action}:${site}:${Number(rowId || 0)}`;
+}
+
 function Form({
   editor: e,
+  draft,
+  onDraftChange,
+  onDraftClear,
   close,
   d,
   locale,
 }: {
   editor: Editor;
+  draft?: DraftFields;
+  onDraftChange?: (key: string, next: DraftFields) => void;
+  onDraftClear?: (key: string) => void;
   close: () => void;
   d: Operations;
   locale: Locale;
@@ -537,6 +549,7 @@ function Form({
     ar = locale === "ar",
     r = e.row,
     a = e.action,
+    key = draftKey(a, e.site, r.id),
     client = useQueryClient();
   const mutation = useMutation({
     retry: false,
@@ -553,17 +566,28 @@ function Form({
         version: String(r.version || 0),
         previous: String(r.status || ""),
       };
-      for (const [key, val] of form.entries())
-        if (typeof val === "string") data[key] = val;
+      for (const [fieldKey, val] of form.entries())
+        if (typeof val === "string") data[fieldKey] = val;
         else if (val.size) data.photo = await compressImage(val);
       return saveOperation({ data });
     },
     onSuccess: () => {
+      onDraftClear?.(key);
       void client.invalidateQueries({ queryKey: ["operations", d.userId] });
       toast.success(ar ? "تم الحفظ" : "Saved");
       close();
     },
   });
+  const syncDraft = (form: HTMLFormElement) => {
+    if (!onDraftChange) return;
+    const next: DraftFields = {};
+    for (const [fieldKey, val] of new FormData(form).entries()) {
+      if (typeof val === "string") next[fieldKey] = val;
+    }
+    onDraftChange(key, next);
+  };
+  const fieldVal = (k: string, def = "") =>
+    draft && k in draft ? draft[k] : String(r[k] ?? def);
   const input = (k: string, type = "text", required = false, def = "") => (
     <label key={k}>
       {l(k)}
@@ -573,7 +597,7 @@ function Form({
           name={k}
           maxLength={3000}
           required={required}
-          defaultValue={String(r[k] ?? def)}
+          defaultValue={fieldVal(k, def)}
         />
       ) : (
         <input
@@ -581,7 +605,7 @@ function Form({
           type={type}
           required={required}
           maxLength={k === "title" ? 200 : 3000}
-          defaultValue={String(r[k] ?? def)}
+          defaultValue={fieldVal(k, def)}
           min={type === "number" ? (k === "amount" ? 0.01 : 0) : undefined}
           max={k === "day" ? d.today : undefined}
           step={type === "number" ? (k === "amount" ? ".01" : ".001") : undefined}
@@ -593,7 +617,7 @@ function Form({
   const select = (k: string, options: string, def?: string) => (
     <label>
       {l(k)}
-      <select name={k} defaultValue={String(def ?? r[k] ?? options.split(" ")[0])}>
+      <select name={k} defaultValue={fieldVal(k, def ?? options.split(" ")[0])}>
         {options.split(" ").map((v) => (
           <option key={v} value={v}>
             {l(v)}
@@ -603,6 +627,7 @@ function Form({
     </label>
   );
   const priority = select("priority", "normal high urgent low");
+  const targetSiteName = d.sites.find((s) => s.id === e.site)?.name;
   return (
     <Sheet
       open
@@ -612,13 +637,18 @@ function Form({
       title={l(a)}
     >
       <form
+        key={key}
         className="ops-form mt-4"
+        onChange={(ev) => syncDraft(ev.currentTarget)}
         onSubmit={(ev) => {
           ev.preventDefault();
           if (!mutation.isPending) mutation.mutate(new FormData(ev.currentTarget));
         }}
       >
-        <strong>{d.sites.find((s) => s.id === e.site)?.name}</strong>
+        <div className="flex items-center justify-between rounded-lg border border-line bg-elevated px-3 py-2 text-xs">
+          <span className="text-muted">{l("site")}</span>
+          <strong className="text-fg">{targetSiteName ?? "—"}</strong>
+        </div>
         {a === "project" && (
           <>
             {input("client")}
@@ -780,6 +810,7 @@ export function Workspace({
   const [site, choose] = useState(selectedSiteId ?? initial),
     [tab, set] = useState(view),
     [editor, edit] = useState<Editor>(),
+    [drafts, setDrafts] = useState<Record<string, DraftFields>>({}),
     [doc, read] = useState<Report>(),
     [board, toggle] = useState(false),
     [history, all] = useState(false);
@@ -1230,7 +1261,23 @@ export function Workspace({
       {(q.isError || q.isPaused) && <Load q={q} locale={locale} />}
       {!s && <small>{ar ? "لا توجد مواقع نشطة متاحة" : "No active sites available"}</small>}
       <section className="ops-list ops-panel">{content}</section>
-      {editor && <Form editor={editor} d={d} close={() => edit(undefined)} locale={locale} />}
+      {editor && (
+        <Form
+          editor={editor}
+          draft={drafts[draftKey(editor.action, editor.site, editor.row.id)]}
+          onDraftChange={(k, next) => setDrafts((prev) => ({ ...prev, [k]: next }))}
+          onDraftClear={(k) =>
+            setDrafts((prev) => {
+              const copy = { ...prev };
+              delete copy[k];
+              return copy;
+            })
+          }
+          d={d}
+          close={() => edit(undefined)}
+          locale={locale}
+        />
+      )}
     </div>
   );
 }
