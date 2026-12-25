@@ -73,6 +73,7 @@ export function OpsMap({
   legend,
 }: Props) {
   const el = useRef<HTMLDivElement>(null);
+  const leafletRef = useRef<typeof import("leaflet") | null>(null);
   const mapRef = useRef<import("leaflet").Map | null>(null);
   const layerRef = useRef<import("leaflet").LayerGroup | null>(null);
   const onPickRef = useRef(onPick);
@@ -83,12 +84,14 @@ export function OpsMap({
   useEffect(() => {
     if (!el.current) return;
     let cancelled = false;
+    let rafId: number | null = null;
     let clickHandler: ((e: import("leaflet").LeafletMouseEvent) => void) | null = null;
     let dragHandler: (() => void) | null = null;
     void (async () => {
       await import("leaflet/dist/leaflet.css");
       const L = await loadLeaflet();
-      if (cancelled || !el.current || mapRef.current) return;
+      if (cancelled || !el.current || !el.current.isConnected || mapRef.current) return;
+      leafletRef.current = L;
       const map = L.map(el.current, {
         zoomControl: true,
         attributionControl: true,
@@ -107,86 +110,93 @@ export function OpsMap({
       map.on("dragstart", dragHandler);
       map.on("zoomstart", dragHandler);
       setReady(true);
-      requestAnimationFrame(() => map.invalidateSize());
+      rafId = requestAnimationFrame(() => {
+        if (!cancelled && mapRef.current === map && map.getContainer()?.isConnected) {
+          map.invalidateSize();
+        }
+      });
       clickHandler = (e) => onPickRef.current?.({ lat: e.latlng.lat, lng: e.latlng.lng });
       if (pickable) map.on("click", clickHandler);
     })();
     return () => {
       cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
       if (clickHandler) mapRef.current?.off("click", clickHandler);
       if (dragHandler) {
         mapRef.current?.off("dragstart", dragHandler);
         mapRef.current?.off("zoomstart", dragHandler);
       }
+      mapRef.current?.stop();
       mapRef.current?.remove();
       mapRef.current = null;
       layerRef.current = null;
       userMoved.current = false;
+      setReady(false);
     };
   }, [pickable]);
 
   useEffect(() => {
     const map = mapRef.current;
     const layers = layerRef.current;
-    if (!map || !layers) return;
-    void loadLeaflet().then((L) => {
-      layers.clearLayers();
-      const bounds: import("leaflet").LatLngExpression[] = [];
+    const L = leafletRef.current;
+    if (!ready || !map || !layers || !L || !map.getContainer()?.isConnected) return;
 
-      for (const s of sites) {
-        L.circle([s.lat, s.lng], {
-          radius: s.radius_meters,
-          color: "#54d7e7",
-          weight: 2,
-          fillColor: "#54d7e7",
-          fillOpacity: 0.16,
-        }).addTo(layers);
-        const icon = L.divIcon({
-          className: "htn-site-marker",
-          html: `<div class="htn-site-dot"></div><span class="htn-site-label">${escapeHtml(s.name)}</span>`,
-          iconSize: [180, 28],
-          iconAnchor: [10, 14],
-        });
-        L.marker([s.lat, s.lng], { icon, zIndexOffset: 200 })
-          .bindTooltip(`${s.name} · ${s.radius_meters}m`, { direction: "top" })
-          .addTo(layers);
-        bounds.push([s.lat, s.lng]);
-      }
+    layers.clearLayers();
+    const bounds: import("leaflet").LatLngExpression[] = [];
 
-      for (const p of people) {
-        const on = Boolean(p.on_site);
-        const seen = formatSeen(p.created_at);
-        const icon = L.divIcon({
-          className: "htn-worker-marker",
-          html: `<div class="htn-worker-dot ${on ? "is-on" : "is-last"}">${escapeHtml(initials(p.full_name))}</div>`,
-          iconSize: [30, 30],
-          iconAnchor: [15, 15],
-        });
-        const tip = [p.full_name, on ? "On site" : "Last location", p.site_name, seen]
-          .filter(Boolean)
-          .join(" · ");
-        L.marker([p.lat, p.lng], { icon, zIndexOffset: on ? 500 : 300 })
-          .bindTooltip(tip, { direction: "top" })
-          .addTo(layers);
-        bounds.push([p.lat, p.lng]);
-      }
+    for (const s of sites) {
+      L.circle([s.lat, s.lng], {
+        radius: s.radius_meters,
+        color: "#54d7e7",
+        weight: 2,
+        fillColor: "#54d7e7",
+        fillOpacity: 0.16,
+      }).addTo(layers);
+      const icon = L.divIcon({
+        className: "htn-site-marker",
+        html: `<div class="htn-site-dot"></div><span class="htn-site-label">${escapeHtml(s.name)}</span>`,
+        iconSize: [180, 28],
+        iconAnchor: [10, 14],
+      });
+      L.marker([s.lat, s.lng], { icon, zIndexOffset: 200 })
+        .bindTooltip(`${s.name} · ${s.radius_meters}m`, { direction: "top" })
+        .addTo(layers);
+      bounds.push([s.lat, s.lng]);
+    }
 
-      if (worker) {
-        L.circleMarker([worker.lat, worker.lng], {
-          radius: 8,
-          color: "#e8edf5",
-          fillColor: "#4a8ff0",
-          fillOpacity: 1,
-          weight: 2,
-        }).addTo(layers);
-        bounds.push([worker.lat, worker.lng]);
-      }
+    for (const p of people) {
+      const on = Boolean(p.on_site);
+      const seen = formatSeen(p.created_at);
+      const icon = L.divIcon({
+        className: "htn-worker-marker",
+        html: `<div class="htn-worker-dot ${on ? "is-on" : "is-last"}">${escapeHtml(initials(p.full_name))}</div>`,
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+      });
+      const tip = [p.full_name, on ? "On site" : "Last location", p.site_name, seen]
+        .filter(Boolean)
+        .join(" · ");
+      L.marker([p.lat, p.lng], { icon, zIndexOffset: on ? 500 : 300 })
+        .bindTooltip(tip, { direction: "top" })
+        .addTo(layers);
+      bounds.push([p.lat, p.lng]);
+    }
 
-      if (bounds.length && !userMoved.current) {
-        if (bounds.length === 1) map.setView(bounds[0], pickable ? 16 : 13);
-        else map.fitBounds(L.latLngBounds(bounds).pad(0.28));
-      }
-    });
+    if (worker) {
+      L.circleMarker([worker.lat, worker.lng], {
+        radius: 8,
+        color: "#e8edf5",
+        fillColor: "#4a8ff0",
+        fillOpacity: 1,
+        weight: 2,
+      }).addTo(layers);
+      bounds.push([worker.lat, worker.lng]);
+    }
+
+    if (bounds.length && !userMoved.current) {
+      if (bounds.length === 1) map.setView(bounds[0], pickable ? 16 : 13, { animate: false });
+      else map.fitBounds(L.latLngBounds(bounds).pad(0.28), { animate: false });
+    }
   }, [ready, sites, people, worker, pickable]);
 
   const onSite = people.filter((p) => p.on_site).length;
