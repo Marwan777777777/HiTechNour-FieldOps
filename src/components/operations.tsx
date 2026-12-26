@@ -1107,7 +1107,7 @@ export function Workspace({
                 {t(locale, "todaysWorkTitle")}
               </h2>
               {displaySiteName ? (
-                <span className="max-w-[140px] truncate rounded-md border border-line bg-elevated px-2 py-0.5 text-[11px] font-medium text-muted">
+                <span className="max-w-[9.5rem] truncate rounded-md border border-line bg-elevated px-2 py-0.5 text-[11px] font-medium text-muted">
                   {displaySiteName}
                 </span>
               ) : null}

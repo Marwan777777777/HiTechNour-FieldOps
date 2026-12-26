@@ -7,9 +7,7 @@ import type { Site } from "@/lib/server/types";
  * Lazy-mounted MapLibre map panel.
  *
  * - Never mounts OpsMap (and never loads MapLibre or tiles) until `open === true`.
- * - Renders inside normal document flow with `isolation: isolate; z-index: 0`
- *   so map canvas/controls cannot intercept taps on the fixed `z-40`
- *   bottom navigation bar while open or closed.
+ * - Stays in document flow with isolation so pan/zoom cannot cover the bottom nav.
  */
 export function ExpandedMapPanel({
   open,
@@ -28,14 +26,14 @@ export function ExpandedMapPanel({
 
   return (
     <div
-      className="mt-3 overflow-hidden rounded-xl border border-line bg-elevated"
+      className="relative z-0 mt-3 overflow-hidden rounded-xl border border-line bg-elevated"
       role="region"
       aria-label={`${site.name} — ${t(locale, "viewMap")}`}
     >
       <div className="flex items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <MapPin className="size-4 shrink-0 text-accent" aria-hidden />
-          <span className="truncate text-xs font-semibold text-fg">{site.name}</span>
+          <span className="min-w-0 break-words text-xs font-semibold text-fg">{site.name}</span>
           <span dir="ltr" className="wk-num shrink-0 text-[11px] text-muted">
             {site.radius_meters} m
           </span>
@@ -50,9 +48,9 @@ export function ExpandedMapPanel({
         </button>
       </div>
 
-      <div className="wk-map-fallback relative isolate z-0">
+      <div className="wk-map-fallback relative isolate z-0 max-h-[min(42vh,18rem)] overflow-hidden pb-1">
         <OpsMap
-          className="h-60 w-full rounded-none border-0 sm:h-72"
+          className="h-52 w-full rounded-none border-0 sm:h-60"
           sites={[site]}
           worker={workerPos}
           locale={locale}

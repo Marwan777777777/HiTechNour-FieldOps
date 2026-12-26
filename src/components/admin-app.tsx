@@ -230,7 +230,8 @@ export function AdminApp({
         (overviewQuery.data.flagged ?? 0) +
         (overviewQuery.data.pendingRequests ?? 0) +
         (overviewQuery.data.rejectedPunchesCount ?? 0) +
-        (overviewQuery.data.pendingDevices ?? 0);
+        (overviewQuery.data.pendingDevices ?? 0) +
+        (overviewQuery.data.pendingLeave ?? 0);
       return count > 0 ? count : undefined;
     }
     if (itemKey === "leave") {
@@ -310,7 +311,7 @@ export function AdminApp({
               : <Overview locale={locale} onNavigate={setTab} viewOnly={viewOnly} />}
           </>}
           {tab==="workspace"&&<Workspace locale={locale} owner={home.me.user_id} initial={project.site} view={project.view}/>}
-          {tab === "queue" ? <Queue locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "queue" ? <Queue locale={locale} viewOnly={viewOnly} onNavigate={setTab} /> : null}
           {tab === "people" ? <People locale={locale} home={home} /> : null}
           {tab === "attendance" ? <Attendance locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "schedule" ? <AdminSchedule locale={locale} viewOnly={viewOnly} /> : null}
@@ -356,7 +357,19 @@ export function AdminApp({
                       </span>
                     ) : null}
                   </div>
-                  <span className="truncate max-w-[52px]">{t(locale, item.label)}</span>
+                  <span className="max-w-full px-0.5 text-center text-[10px] leading-tight">
+                    {item.id === "overview"
+                      ? t(locale, "mobileNavOverview")
+                      : item.id === "workspace"
+                        ? t(locale, "mobileNavWorkspace")
+                        : item.id === "queue"
+                          ? t(locale, "mobileNavQueue")
+                          : item.id === "attendance"
+                            ? t(locale, "mobileNavAttendance")
+                            : item.id === "people"
+                              ? t(locale, "mobileNavPeople")
+                              : t(locale, item.label)}
+                  </span>
                 </button>
               </li>
             );
@@ -978,14 +991,27 @@ function AccountActions({ locale, person }: {
   );
 }
 
-function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
+function Queue({
+  locale,
+  viewOnly,
+  onNavigate,
+}: {
+  locale: Locale;
+  viewOnly: boolean;
+  onNavigate: (tab: AdminTab) => void;
+}) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["htn-queue"], queryFn: () => listFlagged() });
   const attRequests = useQuery({
     queryKey: ["htn-attendance-requests", "pending"],
     queryFn: () => listAttendanceRequests({ data: { status: "pending", requestKind: "all" } }),
   });
-  const [filter, setFilter] = useState<"all" | "review_requests" | "flagged" | "rejected_punches" | "approvals">("all");
+  const rejectedQuery = useQuery({
+    queryKey: ["htn-attendance-requests", "rejected"],
+    queryFn: () => listAttendanceRequests({ data: { status: "rejected", requestKind: "rejected_punch" } }),
+  });
+  const leave = useQuery({ queryKey: ["htn-leave-admin"], queryFn: () => adminListLeave() });
+  const [filter, setFilter] = useState<"all" | "review_requests" | "flagged" | "rejected_punches" | "approvals" | "leave">("all");
   const [reviewModalRequest, setReviewModalRequest] = useState<{
     id: number;
     full_name: string;
@@ -1006,30 +1032,34 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["htn-queue"] });
     void qc.invalidateQueries({ queryKey: ["htn-attendance-requests"] });
+    void qc.invalidateQueries({ queryKey: ["htn-attendance-requests", "rejected"] });
     void qc.invalidateQueries({ queryKey: ["htn-worker-attendance"] });
     void qc.invalidateQueries({ queryKey: ["htn-overview"] });
+    void qc.invalidateQueries({ queryKey: ["htn-leave-admin"] });
   };
 
-  if (q.isLoading || attRequests.isLoading) return <Skeleton className="h-64" />;
+  if (q.isLoading || attRequests.isLoading || rejectedQuery.isLoading || leave.isLoading) return <Skeleton className="h-64" />;
   const pendingPeople = q.data?.pendingPeople ?? [];
   const flagged = q.data?.flagged ?? [];
   const allRequests = attRequests.data?.rows ?? [];
   const reviewRequests = allRequests.filter((r) => r.request_kind === "review_request" || r.request_kind === "missed_punch");
-  const rejectedPunches = allRequests.filter((r) => r.request_kind === "rejected_punch");
-  const totalCount = reviewRequests.length + flagged.length + rejectedPunches.length + pendingPeople.length;
+  const rejectedPunches = rejectedQuery.data?.rows ?? allRequests.filter((r) => r.request_kind === "rejected_punch");
+  const pendingLeave = (leave.data?.rows ?? []).filter((row) => row.status === "pending");
+  const totalCount = reviewRequests.length + flagged.length + rejectedPunches.length + pendingPeople.length + pendingLeave.length;
 
   const showReviewRequests = (filter === "all" || filter === "review_requests") && reviewRequests.length > 0;
   const showFlagged = (filter === "all" || filter === "flagged") && flagged.length > 0;
   const showRejected = (filter === "all" || filter === "rejected_punches") && rejectedPunches.length > 0;
   const showApprovals = (filter === "all" || filter === "approvals") && pendingPeople.length > 0;
+  const showLeave = (filter === "all" || filter === "leave") && pendingLeave.length > 0;
 
-  const hasVisibleItems = showReviewRequests || showFlagged || showRejected || showApprovals;
+  const hasVisibleItems = showReviewRequests || showFlagged || showRejected || showApprovals || showLeave;
 
   return (
     <div className="grid gap-6">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-semibold text-fg">{t(locale, "flaggedQueue")}</h1>
+          <h1 className="font-display text-2xl font-semibold text-fg">{t(locale, "exceptionsTitle")}</h1>
           <p className="font-mono text-xs text-muted">
             {totalCount} {t(locale, "attentionNeeded").toLowerCase()}
           </p>
@@ -1046,11 +1076,11 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
       </div>
 
       {/* Segment Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-3">
+      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-line pb-3">
         <button
           type="button"
           onClick={() => setFilter("all")}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
             filter === "all"
               ? "bg-primary text-primary-fg shadow-xs"
               : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
@@ -1063,7 +1093,7 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
         <button
           type="button"
           onClick={() => setFilter("review_requests")}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
             filter === "review_requests"
               ? "bg-primary text-primary-fg shadow-xs"
               : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
@@ -1082,7 +1112,7 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
         <button
           type="button"
           onClick={() => setFilter("flagged")}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
             filter === "flagged"
               ? "bg-primary text-primary-fg shadow-xs"
               : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
@@ -1101,7 +1131,7 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
         <button
           type="button"
           onClick={() => setFilter("rejected_punches")}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
             filter === "rejected_punches"
               ? "bg-primary text-primary-fg shadow-xs"
               : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
@@ -1120,7 +1150,7 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
         <button
           type="button"
           onClick={() => setFilter("approvals")}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
             filter === "approvals"
               ? "bg-primary text-primary-fg shadow-xs"
               : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
@@ -1134,6 +1164,19 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
           ) : (
             <span className="font-mono text-[10px]">0</span>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilter("leave")}
+          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            filter === "leave"
+              ? "bg-primary text-primary-fg shadow-xs"
+              : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
+          }`}
+        >
+          <span>{t(locale, "pendingLeaveSection")}</span>
+          <span className="font-mono text-[10px]">{pendingLeave.length}</span>
         </button>
       </div>
 
@@ -1462,6 +1505,33 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
                         </Button>
                       </div>
                     )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {showLeave ? (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Kicker>{t(locale, "pendingLeaveSection")}</Kicker>
+                  <StatusChip size="sm" variant="warn">
+                    {pendingLeave.length}
+                  </StatusChip>
+                </div>
+                <Button size="sm" variant="outline" className="h-9 px-3 text-xs" onClick={() => onNavigate("leave")}>
+                  {t(locale, "openLeaveDesk")}
+                </Button>
+              </div>
+              <ul className="grid gap-2">
+                {pendingLeave.map((row) => (
+                  <li key={row.id} className="rounded-xl border border-line bg-surface px-4 py-3">
+                    <p className="text-sm font-semibold text-fg">{row.full_name}</p>
+                    <p className="text-xs text-muted">
+                      {row.kind} · {row.start_date} → {row.end_date}
+                    </p>
+                    {row.reason ? <p className="mt-1 text-xs text-muted">{row.reason}</p> : null}
                   </li>
                 ))}
               </ul>

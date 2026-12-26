@@ -15,15 +15,18 @@ export const listBoards = createServerFn({ method: "GET" })
     const sql = await getSql();
     const actor = await requireActor(sql, context.userId);
     if (canSeeAll(actor.role)) {
-      const boards = await sql<{ id: number; name: string; project_id: number | null; archived_at: string | null }>`
-        select id, name, project_id, archived_at::text as archived_at
-        from boards where tenant_id = ${actor.tenantId} order by id desc`;
+      const boards = await sql<{ id: number; name: string; project_id: number | null; project_name: string | null; archived_at: string | null }>`
+        select b.id, b.name, b.project_id, p.name as project_name, b.archived_at::text as archived_at
+        from boards b
+        left join projects p on p.tenant_id = b.tenant_id and p.id = b.project_id
+        where b.tenant_id = ${actor.tenantId} order by b.id desc`;
       return { boards };
     }
-    const boards = await sql<{ id: number; name: string; project_id: number | null; archived_at: string | null }>`
-      select distinct b.id, b.name, b.project_id, b.archived_at::text as archived_at
+    const boards = await sql<{ id: number; name: string; project_id: number | null; project_name: string | null; archived_at: string | null }>`
+      select distinct b.id, b.name, b.project_id, p.name as project_name, b.archived_at::text as archived_at
       from boards b
       join tasks t on t.tenant_id = b.tenant_id and t.board_id = b.id
+      left join projects p on p.tenant_id = b.tenant_id and p.id = b.project_id
       where b.tenant_id = ${actor.tenantId} and t.assignee_id = ${actor.userId} and b.archived_at is null
       order by b.id desc`;
     return { boards };
@@ -35,9 +38,11 @@ export const getBoard = createServerFn({ method: "GET" })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     const actor = await requireActor(sql, context.userId);
-    const [board] = await sql<{ id: number; name: string; project_id: number | null }>`
-      select id, name, project_id from boards
-      where tenant_id = ${actor.tenantId} and id = ${data.boardId}`;
+    const [board] = await sql<{ id: number; name: string; project_id: number | null; project_name: string | null }>`
+      select b.id, b.name, b.project_id, p.name as project_name
+      from boards b
+      left join projects p on p.tenant_id = b.tenant_id and p.id = b.project_id
+      where b.tenant_id = ${actor.tenantId} and b.id = ${data.boardId}`;
     if (!board) throw new Error("BOARD_NOT_FOUND");
     if (!canSeeAll(actor.role)) {
       const [assigned] = await sql`select id from tasks
@@ -57,10 +62,13 @@ export const getBoard = createServerFn({ method: "GET" })
       assignee_name: string | null;
       board_position: number;
       priority: string;
+      due_date: string | null;
+      site_name: string | null;
     }>`select t.id, t.title, t.status, t.column_id, t.assignee_id, p.full_name as assignee_name,
-        t.board_position, t.priority
+        t.board_position, t.priority, t.due_date::text as due_date, s.name as site_name
       from tasks t
       left join profiles p on p.tenant_id = t.tenant_id and p.user_id = t.assignee_id
+      left join sites s on s.tenant_id = t.tenant_id and s.id = t.site_id
       where t.tenant_id = ${actor.tenantId} and t.board_id = ${data.boardId} and t.status <> 'cancelled'
         and (${canSeeAll(actor.role)} or t.assignee_id = ${actor.userId})
       order by t.board_position, t.id`;

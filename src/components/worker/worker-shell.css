@@ -151,6 +151,7 @@
 .worker-shell .wk-nav {
   background: var(--wk-surface);
   border-top: 1px solid var(--wk-border);
+  z-index: 40;
 }
 
 .worker-shell .wk-map-fallback {

@@ -402,7 +402,7 @@ export function AttendanceCard({
           <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
             {kickerText}
           </p>
-          <h2 className="mt-0.5 truncate font-display text-lg font-bold leading-snug text-fg">
+          <h2 className="mt-0.5 break-words font-display text-lg font-bold leading-snug text-fg">
             {siteDisplayName}
           </h2>
         </div>
@@ -436,7 +436,7 @@ export function AttendanceCard({
               }`}
             >
               <MapIcon className="size-3.5 shrink-0" />
-              <span>{mapOpen ? t(locale, "closeMap") : t(locale, "viewMap")}</span>
+              <span>{t(locale, "viewMap")}</span>
             </button>
           ) : null}
         </div>
@@ -544,6 +544,45 @@ export function AttendanceCard({
       {/* Concise supporting guidance (omitted when coexisting recovery banner already explains the queued check-out) */}
       {support && !hasCoexistingCheckoutSync ? (
         <p role="status" className="mt-2 text-sm leading-relaxed text-muted">{support}</p>
+      ) : null}
+
+      {cardState === "outside_geofence" ||
+      cardState === "permission_denied" ||
+      cardState === "permission_missing" ||
+      cardState === "gps_timeout" ||
+      cardState === "gps_unsupported" ? (
+        <div className="mt-2.5 rounded-xl border border-line bg-elevated/70 p-2.5">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+            {t(locale, "gpsRecoveryTitle")}
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-muted">
+            {cardState === "outside_geofence"
+              ? t(locale, "gpsRecoveryOutside")
+              : cardState === "gps_timeout" || cardState === "gps_unsupported"
+                ? t(locale, "gpsRecoveryTimeout")
+                : t(locale, "gpsRecoveryDenied")}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onRetryGps}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-fg"
+            >
+              <RefreshCw className="size-3.5" />
+              {t(locale, "retryGps")}
+            </button>
+            {canShowMap ? (
+              <button
+                type="button"
+                onClick={() => setMapOpen(true)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-fg"
+              >
+                <MapIcon className="size-3.5" />
+                {t(locale, "gpsOpenMap")}
+              </button>
+            ) : null}
+          </div>
+        </div>
       ) : null}
 
       {queue.refreshFailed && cardState !== "refresh_failed" && !hasCoexistingCheckoutSync && (

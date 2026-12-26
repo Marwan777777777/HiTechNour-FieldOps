@@ -38,6 +38,7 @@ import { TodaySecondarySections } from "./worker/today-secondary-sections";
 import { WorkerGreeting } from "./worker/worker-header";
 import { WorkerNav, type WorkerTab } from "./worker/worker-nav";
 import { WorkerBoards, WorkerContractDesk, WorkerKnowledge } from "./platform-desk";
+import { MissedPunchSlot } from "./worker/missed-punch-slot";
 import "./worker/worker-shell.css";
 import { Sheet } from "@/components/ui/sheet";
 import {
@@ -105,6 +106,7 @@ export function WorkerApp({
   const gps = useGpsAcquisition();
   const [tab, setTab] = useState<Tab>("home");
   const [taskPage, setTaskPage] = useState<TaskPage>("orders");
+  const [missedPunchOpen, setMissedPunchOpen] = useState(false);
   function navigateTo(next: Tab) {
     if (next === "jobs") setTaskPage("orders");
     setTab(next);
@@ -262,13 +264,41 @@ export function WorkerApp({
   };
 
   const ownerKey = `${home.me.tenant_id}:${home.me.user_id}`;
+  const todaySiteId = siteCtx.attendanceSite?.id ?? siteCtx.workSite?.id ?? null;
+  const todaySiteName = siteCtx.attendanceSite?.name ?? siteCtx.workSite?.name ?? null;
+  const [keyboardInset, setKeyboardInset] = useState(0);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const sync = () => {
+      const inset = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
+      setKeyboardInset(inset > 110 ? inset : 0);
+      const field = document.activeElement;
+      if (inset > 110 && field instanceof HTMLElement) {
+        field.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    };
+    viewport.addEventListener("resize", sync);
+    viewport.addEventListener("scroll", sync);
+    window.addEventListener("focusin", sync);
+    return () => {
+      viewport.removeEventListener("resize", sync);
+      viewport.removeEventListener("scroll", sync);
+      window.removeEventListener("focusin", sync);
+    };
+  }, []);
 
   return (
     <div
       className={`${embedded ? "worker-shell rounded-2xl border border-line p-3" : ""} mx-auto flex max-w-lg flex-col ${embedded ? "" : "min-h-[calc(100dvh-3.5rem)]"}`}
       lang={embedded ? locale : undefined}
+      data-keyboard={keyboardInset > 0 ? "open" : "closed"}
     >
-      <main className={`min-w-0 flex-1 px-3.5 pt-3 sm:px-4 ${embedded ? "pb-2" : "pb-24"}`}>
+      <main
+        className={`min-w-0 flex-1 px-3.5 pt-3 sm:px-4 ${embedded ? "pb-2" : "pb-24"}`}
+        style={keyboardInset > 0 ? { paddingBottom: keyboardInset + 24 } : undefined}
+      >
         {tab !== "home" ? (
           <AttendanceRecoveryBanner
             queue={queue}
@@ -311,24 +341,36 @@ export function WorkerApp({
             locale={locale}
             owner={home.me.user_id}
             mobile
-            initial={siteCtx.workSite?.id ?? 0}
-            selectedSiteId={siteCtx.workSite?.id ?? null}
+            initial={(tab === "home" ? todaySiteId : siteCtx.workSite?.id) ?? 0}
+            selectedSiteId={tab === "home" ? todaySiteId : (siteCtx.workSite?.id ?? null)}
             onSelectSite={handleWorkspaceSiteChange}
             hideTodaySiteSelect
-            todayAssignments={siteCtx.selectedSiteAssignments}
-            workSiteName={siteCtx.workSite?.name ?? null}
+            todayAssignments={tab === "home" ? siteCtx.attendanceSiteAssignments : siteCtx.selectedSiteAssignments}
+            workSiteName={tab === "home" ? todaySiteName : (siteCtx.workSite?.name ?? null)}
             today={tab === "home"}
             view={tab === "jobs" ? taskPage === "overview" ? "overview" : "orders" : tab === "me" ? "orders" : tab}
             jump={(k) => navigateTo(k as Tab)}
           />
         </div>
         {tab === "home" ? (
-          <TodaySecondarySections
-            home={home}
-            locale={locale}
-            siteCtx={siteCtx}
-            onSelectManualSite={handleSelectManualSite}
-          />
+          <>
+            <MissedPunchSlot locale={locale} onRequest={() => setMissedPunchOpen(true)} />
+            <MissedPunchSheet
+              open={missedPunchOpen}
+              onOpenChange={setMissedPunchOpen}
+              locale={locale}
+              home={home}
+              queue={queue}
+              defaultSiteId={siteCtx.attendanceSite?.id ?? siteCtx.recordedShiftSite?.id ?? null}
+              defaultType={home.isCheckedIn ? "check_out" : "check_in"}
+            />
+            <TodaySecondarySections
+              home={home}
+              locale={locale}
+              siteCtx={siteCtx}
+              onSelectManualSite={handleSelectManualSite}
+            />
+          </>
         ) : null}
         <div hidden={tab !== "reports"}>
           <details>

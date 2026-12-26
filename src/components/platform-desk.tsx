@@ -632,14 +632,37 @@ export function BoardDesk({ locale, viewOnly }: { locale: Locale; viewOnly: bool
         <ul className="grid gap-2">
           {(boards.data?.boards ?? []).map((item) => (
             <li key={item.id}>
-              <button type="button" className="min-h-11 w-full rounded-lg border border-line px-3 text-start text-sm" onClick={() => setSelected(item.id)}>{item.name}</button>
+              <button
+                type="button"
+                className={`min-h-11 w-full rounded-lg border px-3 text-start text-sm ${selected === item.id ? "border-primary bg-elevated" : "border-line"}`}
+                onClick={() => setSelected(item.id)}
+              >
+                <span className="font-medium">{item.name}</span>
+                {item.project_name ? (
+                  <span className="mt-0.5 block text-xs text-muted">
+                    {t(locale, "boardProject")}: {item.project_name}
+                  </span>
+                ) : null}
+              </button>
             </li>
           ))}
         </ul>
       </Panel>
       {board.data ? (
         <Panel>
-          <h2 className="mb-2 text-start text-lg font-semibold">{board.data.board.name}</h2>
+          <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 className="text-start text-lg font-semibold">{board.data.board.name}</h2>
+              {board.data.board.project_name ? (
+                <p className="text-xs text-muted">
+                  {t(locale, "boardProject")}: {board.data.board.project_name}
+                </p>
+              ) : null}
+            </div>
+            <p className="text-xs text-muted">
+              {board.data.count} {t(locale, "boardTaskCount")}
+            </p>
+          </div>
           {!viewOnly ? (
             <div className="mb-3 grid gap-2">
               <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(locale, "taskTitle")} />
@@ -652,25 +675,38 @@ export function BoardDesk({ locale, viewOnly }: { locale: Locale; viewOnly: bool
               <Button className="min-h-11" onClick={() => createBoardTask({ data: { boardId: board.data!.board.id, title, assigneeId: assignee || null } }).then(() => { setTitle(""); refresh(); }).catch(fail)}>{t(locale, "addTask")}</Button>
             </div>
           ) : null}
-          <div className="grid gap-3 md:grid-cols-3">
-            {board.data.columns.map((column) => (
-              <div key={column.id} className="rounded-lg border border-line p-3">
-                <h3 className="mb-2 text-start text-sm font-semibold">{columnLabel(locale, column.name)}</h3>
-                <ul className="grid gap-2">
-                  {board.data!.tasks.filter((task) => task.column_id === column.id).map((task) => (
-                    <li key={task.id} className="rounded-md bg-elevated p-2 text-sm">
-                      <p>{task.title}</p>
-                      <p className="text-muted">{task.assignee_name ?? t(locale, "none")}</p>
-                      {!viewOnly ? (
-                        <select className="mt-2 min-h-11 w-full rounded-lg border border-line bg-surface px-2 text-sm" value={task.column_id ?? ""} onChange={(e) => moveBoardTask({ data: { taskId: task.id, columnId: Number(e.target.value) } }).then(refresh).catch(fail)}>
-                          {board.data!.columns.map((option) => <option key={option.id} value={option.id}>{columnLabel(locale, option.name)}</option>)}
-                        </select>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
+          <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2 md:grid md:grid-cols-3 md:overflow-visible">
+            {board.data.columns.map((column) => {
+              const columnTasks = board.data!.tasks.filter((task) => task.column_id === column.id);
+              return (
+                <div key={column.id} className="min-w-[16.5rem] snap-start rounded-lg border border-line p-3 md:min-w-0">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h3 className="text-start text-sm font-semibold">{columnLabel(locale, column.name)}</h3>
+                    <span className="rounded-full bg-elevated px-2 py-0.5 text-[11px] font-semibold text-muted">{columnTasks.length}</span>
+                  </div>
+                  {columnTasks.length === 0 ? (
+                    <p className="text-xs text-muted">{t(locale, "boardEmptyColumn")}</p>
+                  ) : (
+                    <ul className="grid gap-2">
+                      {columnTasks.map((task) => (
+                        <li key={task.id} className="rounded-md bg-elevated p-2 text-sm">
+                          <p className="font-medium">{task.title}</p>
+                          <p className="text-muted">{task.assignee_name ?? t(locale, "none")}</p>
+                          <p className="mt-1 text-[11px] text-muted">
+                            {[task.priority, task.due_date, task.site_name].filter(Boolean).join(" · ")}
+                          </p>
+                          {!viewOnly ? (
+                            <select className="mt-2 min-h-11 w-full rounded-lg border border-line bg-surface px-2 text-sm" value={task.column_id ?? ""} onChange={(e) => moveBoardTask({ data: { taskId: task.id, columnId: Number(e.target.value) } }).then(refresh).catch(fail)}>
+                              {board.data!.columns.map((option) => <option key={option.id} value={option.id}>{columnLabel(locale, option.name)}</option>)}
+                            </select>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </Panel>
       ) : null}
@@ -700,8 +736,9 @@ export function WorkerBoards({ locale }: { locale: Locale }) {
         <ul className="grid gap-2 text-sm">
           {board.data.tasks.map((task) => (
             <li key={task.id} className="rounded-lg border border-line p-2">
-              <p>{task.title}</p>
+              <p className="font-medium">{task.title}</p>
               <p className="text-muted">{columnLabel(locale, board.data.columns.find((column) => column.id === task.column_id)?.name ?? "")}</p>
+              <p className="text-[11px] text-muted">{[task.priority, task.due_date, task.site_name].filter(Boolean).join(" · ")}</p>
               <select className="mt-2 min-h-11 w-full rounded-lg border border-line bg-elevated px-2 text-sm" value={task.column_id ?? ""} onChange={(e) => moveBoardTask({ data: { taskId: task.id, columnId: Number(e.target.value) } }).then(() => qc.invalidateQueries({ queryKey: ["worker-board", selected] })).catch(fail)}>
                 {board.data.columns.map((column) => <option key={column.id} value={column.id}>{columnLabel(locale, column.name)}</option>)}
               </select>
