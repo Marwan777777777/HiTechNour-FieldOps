@@ -78,7 +78,7 @@ import {
   skillCoverage,
   teamRoster,
 } from "@/lib/server/people";
-import type { Role } from "@/lib/server/types";
+import { isFieldRole, type Role } from "@/lib/server/types";
 import { adminListLeave, reviewLeave } from "@/lib/server/leave";
 import { exportAttendanceExcel } from "@/lib/server/attendance-excel";
 import type { HomeData } from "@/lib/server/field";
@@ -1569,7 +1569,7 @@ function PrivilegeQueue({
       <h2 className="text-start text-sm font-semibold">{t(locale, "privilegeRequests")}</h2>
       {pending.map((row) => (
         <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-          <span>{row.full_name} · {row.requested_role}</span>
+          <span>{row.full_name} · {t(locale, roleLabel(locale, row.requested_role))}</span>
           {!viewOnly && row.requested_by !== actorId ? (
             <span className="flex gap-2">
               <Button className="min-h-11" onClick={() => decidePrivilegeRequest({ data: { requestId: row.id, decision: "approved" } }).then(onDone).catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))}>{t(locale, "approve")}</Button>
@@ -1735,7 +1735,7 @@ function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }
       },
     }),
     onSuccess: (result) => {
-      toast.success(t(locale, "created"));
+      toast.success(result.privilegeRequestId ? t(locale, "privilegePending") : t(locale, "created"));
       setIssuedPassword(result.temporaryPassword);
       setUsername("");
       setFullName("");
@@ -1850,7 +1850,7 @@ function WorkerDetail({
           </Button>
         </div>
         <p className="mt-2 text-xs text-faint">{t(locale, "passwordHidden")}</p>
-        {!viewOnly && u.role === "employee" ? (
+        {!viewOnly && isFieldRole(u.role) ? (
           <Button
             type="button"
             variant="outline"
@@ -3350,7 +3350,7 @@ function Skills({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
     cur.levels[w.skill_id] = w.level;
     byUser.set(w.user_id, cur);
   }
-  const employeeRows = (workers.data?.rows ?? []).filter((r) => r.role === "employee");
+  const employeeRows = (workers.data?.rows ?? []).filter((r) => isFieldRole(r.role));
   const groups = new Map<string, typeof employeeRows>();
   for (const w of employeeRows) {
     const letter = (w.full_name.trim()[0] ?? "#").toLocaleUpperCase();

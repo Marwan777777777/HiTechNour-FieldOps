@@ -49,12 +49,12 @@ export const adminOverview = createServerFn({ method: "GET" })
         where tenant_id = ${context.tenantId} and flagged = true and reviewed = false
           and coalesce(flag_reason, '') not in ('off_hours', 'low_accuracy')`,
       sql<{ c: number }>`select count(*)::int as c from profiles
-        where tenant_id = ${context.tenantId} and role = 'employee' and account_state = 'pending'`,
+        where tenant_id = ${context.tenantId} and role in ('employee', 'manager', 'senior') and account_state = 'pending'`,
       sql<{ c: number }>`select count(*)::int as c from reports where tenant_id = ${context.tenantId} and status = 'submitted'`,
       sql<{ c: number }>`select count(*)::int as c from leave_requests where tenant_id = ${context.tenantId} and status = 'pending'`,
       sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'review_request'`,
       sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'rejected_punch'`,
-      sql<{ c: number }>`select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'employee' and (account_state = 'pending' or (active and pending_device_id is not null))`,
+      sql<{ c: number }>`select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role in ('employee', 'manager', 'senior') and (account_state = 'pending' or (active and pending_device_id is not null))`,
     ]);
 
     // "On site now" and "Today's punches" used to be two separate panels
@@ -128,7 +128,7 @@ export const listFlagged = createServerFn({ method: "GET" })
     }>`
       select user_id, full_name, email, pending_device_id, active, device_approved, account_state, token_version
       from profiles
-      where tenant_id = ${context.tenantId} and role = 'employee' and (account_state = 'pending' or (active and pending_device_id is not null))
+      where tenant_id = ${context.tenantId} and role in ('employee', 'manager', 'senior') and (account_state = 'pending' or (active and pending_device_id is not null))
       order by created_at desc`;
     return { flagged, pendingPeople };
   });
@@ -782,7 +782,7 @@ export const listSkills = createServerFn({ method: "GET" })
       select p.user_id, p.full_name, ws.skill_id, ws.level
       from profiles p
       join worker_skills ws on ws.user_id = p.user_id
-      where p.tenant_id = ${context.tenantId} and p.role = 'employee'`;
+      where p.tenant_id = ${context.tenantId} and p.role in ('employee', 'manager', 'senior')`;
     const requirements = await sql<{
       site_id: number;
       site_name: string;

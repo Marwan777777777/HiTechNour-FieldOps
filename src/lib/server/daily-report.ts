@@ -22,7 +22,7 @@ export async function loadDailyReport(
   if (!org) throw new Error("TENANT_UNAVAILABLE");
   const workers = await sql<Worker>`
     select user_id, full_name from profiles
-    where tenant_id = ${tenantId} and role = 'employee' and active = true
+    where tenant_id = ${tenantId} and role in ('employee', 'manager', 'senior') and active = true
     order by full_name`;
   const punches = await sql<PunchRow>`
     select c.user_id, c.type, s.name as site_name, c.distance_meters,

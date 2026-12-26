@@ -111,7 +111,7 @@ export async function overviewRoster(sql: Sql, tenantId: number) {
   const start = addCairoDays(today, -5);
   const workers = await sql<{ user_id: string; full_name: string }>`
     select user_id, full_name from profiles
-    where tenant_id = ${tenantId} and role = 'employee' and active = true
+    where tenant_id = ${tenantId} and role in ('employee', 'manager', 'senior') and active = true
     order by full_name`;
   const events = await sql<{
     user_id: string;

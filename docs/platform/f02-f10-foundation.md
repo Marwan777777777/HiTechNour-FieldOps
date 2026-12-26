@@ -30,6 +30,7 @@ The later product direction is a project-management platform that keeps field op
 - Administrators can create and edit `manager` and `senior` roles on current users.
 - Promoting someone to `admin` or `ceo` creates a privilege request. A different admin account must approve it. The requester cannot approve their own request.
 - Boards hold tasks in To do, In progress and Done. Site work orders stay on the existing task rows. Assigned workers can move their own board tasks. CEO can view boards and cannot create them.
+- Manager and senior stay on the field attendance roster, daily report, payroll export, schedule and skills list. They still sign in on a phone and cannot open the company desk.
 
 ## Still unfinished
 
@@ -40,10 +41,6 @@ The later product direction is a project-management platform that keeps field op
 5. Multi-employer identity.
 6. Browser administration, hosted sessions and production data.
 7. The remaining Zoho, ClickUp, Asana and Monday feature set beyond tasks and boards.
-6. Concurrent projects sharing a site: schema allows it; costing and shared-report rules are unconfirmed.
-7. Domain ownership proof and commercial onboarding of a second company.
-8. Multi-employer identity.
-9. Browser administration, hosted sessions and production data.
 
 CEO company-wide reads remain as previously decided. Payroll, live location and sensitive exports stay on the existing desk reads for CEO. No new executive grant was invented.
 

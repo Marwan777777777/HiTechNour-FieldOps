@@ -4,7 +4,7 @@ Local implementation after the owner confirmed that the CEO can see company reco
 
 ## Behavior
 
-[0021](../../migrations/0021_ceo_visibility.sql) allows `profiles.role` to be `admin`, `employee` or `ceo`. Existing rows stay valid.
+[0021](../../migrations/0021_ceo_visibility.sql) added `ceo`. [0029](../../migrations/0029_app_roles.sql) also allows `manager` and `senior`. Existing rows stay valid.
 
 CEO uses the same desk shell as an administrator and can sign in on a computer. Company-wide reads go through `requireDesk`: overview, people, attendance, payroll exports, live map, leave inbox, reports, schedule, surveys, announcements, activity and site operations. Tenant boundaries still apply. A CEO in one organization cannot read another.
 

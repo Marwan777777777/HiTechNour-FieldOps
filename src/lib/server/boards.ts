@@ -133,11 +133,11 @@ export const moveBoardTask = createServerFn({ method: "POST" })
         where tenant_id = ${actor.tenantId} and id = ${data.taskId} for update`;
       if (!task?.board_id) throw new Error("TASK_NOT_FOUND");
       if (actor.role !== "admin" && task.assignee_id !== actor.userId) throw new Error("FORBIDDEN");
-      const [column] = await tx<{ id: number; name: string }>`
-        select id, name from board_columns
+      const [column] = await tx<{ id: number; name: string; position: number }>`
+        select id, name, position from board_columns
         where tenant_id = ${actor.tenantId} and board_id = ${task.board_id} and id = ${data.columnId}`;
       if (!column) throw new Error("COLUMN_NOT_FOUND");
-      const status = column.name === "Done" ? "done" : column.name === "In progress" ? "in_progress" : "open";
+      const status = column.position >= 2 ? "done" : column.position === 1 ? "in_progress" : "open";
       await tx`update tasks set column_id = ${column.id}, status = ${status}, updated_at = now(),
           completed_at = case when ${status} = 'done' then coalesce(completed_at, now()) else null end
         where tenant_id = ${actor.tenantId} and id = ${task.id}`;

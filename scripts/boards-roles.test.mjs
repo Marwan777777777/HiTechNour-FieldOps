@@ -74,7 +74,7 @@ function handlers(pg, sql) {
   }
   return Object.assign(
     {},
-    ...["boards", "people", "admin", "field"].map((name) => load("server/" + name)),
+    ...["boards", "people", "admin", "field", "daily-report"].map((name) => load("server/" + name)),
   );
 }
 
@@ -95,6 +95,16 @@ test("boards, manager and senior roles, and dual-control privilege", async (t) =
     await assert.rejects(h.createBoard("htn_ceo", { name: "Nope" }), /FORBIDDEN/);
     const created = await h.createWorker("htn_admin", { username: "field-mgr", fullName: "Field Manager", role: "manager" });
     assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "manager");
+    const overview = await h.adminOverview("htn_admin");
+    assert.equal(overview.todayStatuses.some((row) => row.userId === "htn_mgr"), true);
+    assert.equal(overview.todayStatuses.some((row) => row.userId === "htn_sen"), true);
+    const report = await h.loadDailyReport(sql, 1, overview.today);
+    const fieldCount = (await sql`select count(*)::int as n from profiles
+      where tenant_id=1 and active=true and role in ('employee','manager','senior')`)[0].n;
+    assert.equal(report.totalWorkers, fieldCount);
+    assert.equal(fieldCount >= 4, true);
+    const reset = await h.resetWorkerPassword("htn_admin", { userId: created.userId });
+    assert.equal(typeof reset.temporaryPassword, "string");
   });
 
   await t.test("admin creates a board and assigned worker can move a task", async () => {
@@ -132,6 +142,17 @@ test("boards, manager and senior roles, and dual-control privilege", async (t) =
     await assert.rejects(
       h.decidePrivilegeRequest("htn_admin2", { requestId: pending.privilegeRequestId, decision: "rejected" }),
       /ALREADY_DECIDED/,
+    );
+    const invited = await h.createWorker("htn_admin", { username: "new-boss", fullName: "New Boss", role: "admin" });
+    assert.equal((await sql`select role from profiles where user_id=${invited.userId}`)[0].role, "employee");
+    assert.equal(typeof invited.privilegeRequestId, "number");
+    await assert.rejects(
+      h.setWorkerRole("htn_admin", { userId: invited.userId, role: "ceo" }),
+      /PENDING_EXISTS/,
+    );
+    await assert.rejects(
+      h.decidePrivilegeRequest("htn_admin", { requestId: invited.privilegeRequestId, decision: "approved" }),
+      /SELF_APPROVAL/,
     );
   });
 });

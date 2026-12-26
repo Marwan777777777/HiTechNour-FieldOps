@@ -76,7 +76,7 @@ export async function buildAttendanceWorkbook(sql: Sql, from: string, to: string
   const data = { from, to };
   const workers = await sql<{ user_id: string; full_name: string; title: string | null }>`
       select user_id, full_name, title from profiles
-      where tenant_id = ${tenantId} and role = 'employee'
+      where tenant_id = ${tenantId} and role in ('employee', 'manager', 'senior')
       order by full_name`;
 
   const punches = await sql<{

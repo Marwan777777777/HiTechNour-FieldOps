@@ -726,6 +726,8 @@ export const dict = {
     addTask: "Add task",
     privilegeRequests: "Privilege requests",
     privilegePending: "Waiting for another administrator",
+    columnTodo: "To do",
+    columnDone: "Done",
   },
   ar: {
     brand: "هاي تك نور",
@@ -1451,6 +1453,8 @@ export const dict = {
     addTask: "إضافة مهمة",
     privilegeRequests: "طلبات الصلاحية",
     privilegePending: "بانتظار مسؤول آخر",
+    columnTodo: "للتنفيذ",
+    columnDone: "منجز",
   },
 } as const;
 

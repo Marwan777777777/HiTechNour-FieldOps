@@ -166,10 +166,13 @@ export const setWorkerRole = createServerFn({ method: "POST" })
         if ((admins[0]?.c ?? 0) <= 1) throw new Error("Cannot demote the last admin.");
       }
       if (isPrivilegedRole(data.role) && target?.role !== data.role) {
-        const [existing] = await sql<{ id: number }>`
-          select id from privilege_requests
+        const [existing] = await sql<{ id: number; requested_role: string }>`
+          select id, requested_role from privilege_requests
           where tenant_id = ${context.tenantId} and target_user_id = ${data.userId} and status = 'pending'`;
-        if (existing) return { ok: true, pending: true, privilegeRequestId: existing.id };
+        if (existing) {
+          if (existing.requested_role !== data.role) throw new Error("PENDING_EXISTS");
+          return { ok: true, pending: true, privilegeRequestId: existing.id };
+        }
         const [request] = await sql<{ id: number }>`
           insert into privilege_requests (tenant_id, target_user_id, requested_role, requested_by)
           values (${context.tenantId}, ${data.userId}, ${data.role}, ${context.userId})
@@ -254,7 +257,7 @@ export const teamRoster = createServerFn({ method: "GET" })
       username: string | null;
     }>`
       select user_id, full_name, title, username from profiles
-      where tenant_id = ${context.tenantId} and role = 'employee' and active = true
+      where tenant_id = ${context.tenantId} and role in ('employee', 'manager', 'senior') and active = true
       order by full_name`;
     const assigns = await sql<{ user_id: string; site_name: string }>`
       select a.user_id, s.name as site_name

@@ -14,6 +14,11 @@ export function isPrivilegedRole(role: string | null | undefined) {
   return role === "admin" || role === "ceo";
 }
 
+/** Field roles punch attendance. They do not receive company-wide desk access. */
+export function isFieldRole(role: Role | string | null | undefined) {
+  return role === "employee" || role === "manager" || role === "senior";
+}
+
 export type Profile = {
   user_id: string;
   email: string | null;

@@ -42,6 +42,15 @@ import {
 } from "@/lib/server/knowledge";
 import { cairoDate } from "@/lib/geo";
 import { createBoard, createBoardTask, getBoard, listBoards, moveBoardTask } from "@/lib/server/boards";
+import { listWorkers } from "@/lib/server/admin";
+import { isFieldRole } from "@/lib/server/types";
+
+function columnLabel(locale: Locale, name: string) {
+  if (name === "To do") return t(locale, "columnTodo");
+  if (name === "In progress") return t(locale, "inProgress");
+  if (name === "Done") return t(locale, "columnDone");
+  return name;
+}
 
 function fail(e: unknown) {
   toast.error(e instanceof Error ? e.message : "Failed");
@@ -354,6 +363,10 @@ export function BoardDesk({ locale, viewOnly }: { locale: Locale; viewOnly: bool
   const [selected, setSelected] = useState<number | null>(null);
   const [title, setTitle] = useState("");
   const [assignee, setAssignee] = useState("");
+  const workers = useQuery({
+    queryKey: ["htn-workers", "boards"],
+    queryFn: () => listWorkers({ data: { pageSize: 500, includeInactive: false } }),
+  });
   const board = useQuery({
     queryKey: ["board", selected],
     queryFn: () => getBoard({ data: { boardId: selected! } }),
@@ -387,14 +400,19 @@ export function BoardDesk({ locale, viewOnly }: { locale: Locale; viewOnly: bool
           {!viewOnly ? (
             <div className="mb-3 grid gap-2">
               <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(locale, "taskTitle")} />
-              <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={assignee} onChange={(e) => setAssignee(e.target.value)} placeholder={t(locale, "userId")} />
+              <select className="min-h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+                <option value="">{t(locale, "none")}</option>
+                {(workers.data?.rows ?? []).filter((row) => isFieldRole(row.role) && row.active).map((row) => (
+                  <option key={row.user_id} value={row.user_id}>{row.full_name}</option>
+                ))}
+              </select>
               <Button className="min-h-11" onClick={() => createBoardTask({ data: { boardId: board.data!.board.id, title, assigneeId: assignee || null } }).then(() => { setTitle(""); refresh(); }).catch(fail)}>{t(locale, "addTask")}</Button>
             </div>
           ) : null}
           <div className="grid gap-3 md:grid-cols-3">
             {board.data.columns.map((column) => (
               <div key={column.id} className="rounded-lg border border-line p-3">
-                <h3 className="mb-2 text-start text-sm font-semibold">{column.name}</h3>
+                <h3 className="mb-2 text-start text-sm font-semibold">{columnLabel(locale, column.name)}</h3>
                 <ul className="grid gap-2">
                   {board.data!.tasks.filter((task) => task.column_id === column.id).map((task) => (
                     <li key={task.id} className="rounded-md bg-elevated p-2 text-sm">
@@ -402,7 +420,7 @@ export function BoardDesk({ locale, viewOnly }: { locale: Locale; viewOnly: bool
                       <p className="text-muted">{task.assignee_name ?? t(locale, "none")}</p>
                       {!viewOnly ? (
                         <select className="mt-2 min-h-11 w-full rounded-lg border border-line bg-surface px-2 text-sm" value={task.column_id ?? ""} onChange={(e) => moveBoardTask({ data: { taskId: task.id, columnId: Number(e.target.value) } }).then(refresh).catch(fail)}>
-                          {board.data!.columns.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+                          {board.data!.columns.map((option) => <option key={option.id} value={option.id}>{columnLabel(locale, option.name)}</option>)}
                         </select>
                       ) : null}
                     </li>
@@ -440,8 +458,9 @@ export function WorkerBoards({ locale }: { locale: Locale }) {
           {board.data.tasks.map((task) => (
             <li key={task.id} className="rounded-lg border border-line p-2">
               <p>{task.title}</p>
+              <p className="text-muted">{columnLabel(locale, board.data.columns.find((column) => column.id === task.column_id)?.name ?? "")}</p>
               <select className="mt-2 min-h-11 w-full rounded-lg border border-line bg-elevated px-2 text-sm" value={task.column_id ?? ""} onChange={(e) => moveBoardTask({ data: { taskId: task.id, columnId: Number(e.target.value) } }).then(() => qc.invalidateQueries({ queryKey: ["worker-board", selected] })).catch(fail)}>
-                {board.data.columns.map((column) => <option key={column.id} value={column.id}>{column.name}</option>)}
+                {board.data.columns.map((column) => <option key={column.id} value={column.id}>{columnLabel(locale, column.name)}</option>)}
               </select>
             </li>
           ))}

@@ -133,7 +133,7 @@ export const getDailyAssignmentPlan = createServerFn({ method: "GET" })
     }>`
       select user_id, full_name, phone, title
       from profiles
-      where tenant_id = ${context.tenantId} and role = 'employee' and active = true
+      where tenant_id = ${context.tenantId} and role in ('employee', 'manager', 'senior') and active = true
       order by full_name`;
 
     // 3. Fetch all approved leave for targetDate
