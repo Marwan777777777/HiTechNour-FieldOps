@@ -88,7 +88,7 @@ test("populated upgrade, interrupted migration, retry and snapshot restore", asy
   assert.equal((await requireActor(sql, "original")).role, "ceo");
   await assert.rejects(sql`update profiles set role='owner' where user_id='original'`, { code: "23514" });
   await sql`update profiles set role='admin' where user_id='original'`;
-  await applyThrough(30);
+  await applyThrough(31);
   assert.equal((await sql`select count(*)::int as n from departments`)[0].n, 0);
   assert.equal((await sql`select count(*)::int as n from projects`)[0].n, 0);
   assert.equal((await sql`select count(*)::int as n from boards`)[0].n, 0);
@@ -97,6 +97,8 @@ test("populated upgrade, interrupted migration, retry and snapshot restore", asy
   await applyThrough(31);
   assert.equal((await sql`select count(*)::int as n from manuals`)[0].n, 0);
   assert.equal((await sql`select count(*)::int as n from incidents`)[0].n, 0);
+  await applyThrough(32);
+  assert.equal((await sql`select count(*)::int as n from staffing_requests`)[0].n, 0);
   const restored = new PGlite({ loadDataDir: snapshot });
   try {
     assert.deepEqual((await restored.query("select body from reports")).rows, [
