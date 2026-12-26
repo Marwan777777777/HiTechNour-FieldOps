@@ -16,6 +16,12 @@ import {
   ScrollText,
   Sparkles,
   Users,
+  Building2,
+  KeyRound,
+  FolderKanban,
+  FileText,
+  BookOpen,
+  Settings2,
 } from "lucide-react";
 import { Fragment, useMemo, useState, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, FlagChip, Kicker, Panel, Stat } from "@/components/chrome";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cairoDate, cairoTimeStr, cairoToIso, needsMapsExpand, parseGoogleMapsUrl } from "@/lib/geo";
+import { decisionReasons, transitions, type AccountChange, type AccountState, type AccountAction, type DecisionReason } from "@/lib/account-lifecycle";
 import { type Locale, type Msg, t } from "@/lib/i18n";
 import {
   activityLog,
@@ -32,7 +39,7 @@ import {
   adminReports,
   approveDevice,
   rejectDevice,
-  deleteWorker as removeSignup,
+  changeWorkerState,
   closeOpenShift,
   createManualAttendance,
   exportAttendanceCsv,
@@ -55,8 +62,7 @@ import {
   saveSite,
   saveSiteGroup,
   deleteSite,
-  setWorkerActive,
-  deleteWorker,
+
   setWorkerSkill,
   workerAttendanceCsv,
   workerAttendanceHistory,
@@ -67,15 +73,19 @@ import {
   resetWorkerPassword,
   setSiteSkillNeed,
   setWorkerRole,
+  listPrivilegeRequests,
+  decidePrivilegeRequest,
   skillCoverage,
   teamRoster,
 } from "@/lib/server/people";
+import { isFieldRole, type Role } from "@/lib/server/types";
 import { adminListLeave, reviewLeave } from "@/lib/server/leave";
 import { exportAttendanceExcel } from "@/lib/server/attendance-excel";
 import type { HomeData } from "@/lib/server/field";
 import { Sheet } from "@/components/ui/sheet";
 import { AdminBroadcast } from "./admin-broadcast";
 import { AdminSchedule } from "./admin-schedule";
+import { AccessDesk, BoardDesk, ContractDesk, KnowledgeDesk, OrgDesk, PlatformDesk, ProjectDesk } from "./platform-desk";
 import { HoursHeat } from "./hours-heat";
 import { OpsMap } from "./ops-map";
 import { WorkerApp } from "./worker-app";
@@ -97,7 +107,14 @@ type AdminTab =
   | "broadcast"
   | "log"
   | "export"
-  | "field";
+  | "field"
+  | "departments"
+  | "access"
+  | "projects"
+  | "contracts"
+  | "knowledge"
+  | "platform"
+  | "boards";
 
 interface NavItem {
   id: AdminTab;
@@ -124,8 +141,20 @@ const NAV_SECTIONS: {
     titleKey: "navWorkforce",
     items: [
       { id: "people", label: "people", icon: Users },
+      { id: "departments", label: "departments", icon: Building2 },
+      { id: "access", label: "access", icon: KeyRound },
       { id: "skills", label: "skills", icon: Sparkles },
       { id: "leave", label: "leave", icon: Palmtree },
+    ],
+  },
+  {
+    titleKey: "navPlatform",
+    items: [
+      { id: "boards", label: "boards", icon: FolderKanban },
+      { id: "projects", label: "projects", icon: FolderKanban },
+      { id: "contracts", label: "contracts", icon: FileText },
+      { id: "knowledge", label: "knowledge", icon: BookOpen },
+      { id: "platform", label: "platform", icon: Settings2 },
     ],
   },
   {
@@ -167,15 +196,6 @@ async function copyText(value: string, okLabel = "Copied") {
   }
 }
 
-function randomPassword() {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-  let out = "";
-  crypto.getRandomValues(new Uint32Array(10)).forEach((n) => {
-    out += chars[n % chars.length];
-  });
-  return out;
-}
-
 export function AdminApp({
   home,
   locale,
@@ -192,7 +212,8 @@ export function AdminApp({
     if (window.localStorage.getItem("htn-home-view") === "attendance") setHomeView("attendance");
   }, []);
   const [moreOpen, setMoreOpen] = useState(false);
-  const moreTabs = ALL_NAV_ITEMS.filter((item) => !MOBILE_PRIMARY.includes(item.id));
+  const viewOnly = home.me.role === "ceo";
+  const moreTabs = ALL_NAV_ITEMS.filter((item) => !MOBILE_PRIMARY.includes(item.id) && !(viewOnly && item.id === "field"));
   const activeInMore = moreTabs.some((item) => item.id === tab);
 
   // Live overview metrics for navigation badges (shares query cache with Overview component)
@@ -233,7 +254,7 @@ export function AdminApp({
               <h3 className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-muted/70">
                 {t(locale, section.titleKey)}
               </h3>
-              {section.items.map((item) => {
+              {section.items.filter((item) => !(viewOnly && item.id === "field")).map((item) => {
                 const Icon = item.icon;
                 const active = tab === item.id;
                 const badge = getBadgeCount(item.id);
@@ -267,6 +288,9 @@ export function AdminApp({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex-1 overflow-auto p-4 pb-24 md:p-6 md:pb-6">
+          {home.me.role === "ceo" ? (
+            <p className="mb-4 text-start text-sm text-muted">{t(locale, "ceoViewOnly")}</p>
+          ) : null}
           {tab === "overview" && <>
             <div className="mb-4 flex gap-1 rounded-xl border border-line bg-surface p-1">
               {(["sites", "attendance"] as const).map((v) => (
@@ -282,22 +306,29 @@ export function AdminApp({
               ))}
             </div>
             {homeView === "sites"
-              ? <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} manage={()=>setTab("sites")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
-              : <Overview locale={locale} onNavigate={setTab} />}
+              ? <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} viewOnly={viewOnly} manage={()=>setTab("sites")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
+              : <Overview locale={locale} onNavigate={setTab} viewOnly={viewOnly} />}
           </>}
           {tab==="workspace"&&<Workspace locale={locale} owner={home.me.user_id} initial={project.site} view={project.view}/>}
-          {tab === "queue" ? <Queue locale={locale} /> : null}
+          {tab === "queue" ? <Queue locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "people" ? <People locale={locale} home={home} /> : null}
-          {tab === "attendance" ? <Attendance locale={locale} /> : null}
-          {tab === "schedule" ? <AdminSchedule locale={locale} /> : null}
-          {tab === "sites" ? <Sites locale={locale} /> : null}
-          {tab === "skills" ? <Skills locale={locale} /> : null}
-          {tab === "reports" ? <Reports locale={locale} /> : null}
-          {tab === "leave" ? <LeaveDesk locale={locale} /> : null}
-          {tab === "broadcast" ? <AdminBroadcast locale={locale} /> : null}
+          {tab === "attendance" ? <Attendance locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "schedule" ? <AdminSchedule locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "sites" ? <Sites locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "skills" ? <Skills locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "reports" ? <Reports locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "leave" ? <LeaveDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "broadcast" ? <AdminBroadcast locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "departments" ? <OrgDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "access" ? <AccessDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "boards" ? <BoardDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "projects" ? <ProjectDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "contracts" ? <ContractDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "knowledge" ? <KnowledgeDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "platform" ? <PlatformDesk locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "log" ? <Log locale={locale} /> : null}
           {tab === "export" ? <ExportTab locale={locale} /> : null}
-          {tab === "field" ? <WorkerApp home={home} locale={locale} onHome={onHome} embedded /> : null}
+          {tab === "field" && !viewOnly ? <WorkerApp home={home} locale={locale} onHome={onHome} embedded /> : null}
         </div>
       </div>
 
@@ -393,9 +424,11 @@ export function AdminApp({
 function Overview({
   locale,
   onNavigate,
+  viewOnly,
 }: {
   locale: Locale;
   onNavigate: (tab: AdminTab) => void;
+  viewOnly: boolean;
 }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["htn-overview"], queryFn: () => adminOverview(), refetchInterval: 15_000 });
@@ -534,6 +567,7 @@ function Overview({
                   {(d.staleShiftsList ?? []).map((stale) => (
                     <div key={stale.user_id} className="flex items-center justify-between gap-2 text-xs">
                       <span className="truncate font-medium text-fg max-w-[140px]">{stale.full_name}</span>
+                      {viewOnly ? null : (
                       <Button
                         size="sm"
                         variant="outline"
@@ -543,6 +577,7 @@ function Overview({
                       >
                         {t(locale, "closeShift")}
                       </Button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -750,7 +785,7 @@ function Overview({
                       </span>
                     ) : null}
                   </p>
-                  {row.isOpenShift ? (
+                  {row.isOpenShift && !viewOnly ? (
                     <Button
                       variant="ghost"
                       size="sm"
@@ -857,7 +892,93 @@ function TeamToday({ locale }: { locale: Locale }) {
   );
 }
 
-function Queue({ locale }: { locale: Locale }) {
+const accountLabels: Record<AccountState, Msg> = {
+  active: "active", pending: "pendingRegistration", suspended: "suspendedAccount",
+  archived: "archivedAccount", rejected: "rejectedRegistration", review: "reviewAccount",
+};
+const accountActions: Record<AccountAction, [Msg, Msg]> = {
+  approve: ["approveRegistration", "confirmApprove"],
+  reject: ["rejectRegistration", "confirmReject"],
+  suspend: ["suspendAccess", "confirmSuspend"],
+  reinstate: ["reinstateAccess", "confirmReinstate"],
+  archive: ["archiveEmployee", "confirmArchive"],
+  restore: ["restoreEmployee", "confirmRestore"],
+};
+
+const reasonLabels: Record<DecisionReason, Msg> = {
+  access_review: "accessReview",
+  temporary_absence: "temporaryAbsence",
+  security_concern: "securityConcern",
+  employment_ended: "employmentEnded",
+  duplicate_record: "duplicateRecord",
+  administrative_review: "administrativeReview",
+  registration_unverified: "registrationUnverified",
+  registration_declined: "registrationDeclined",
+};
+
+function AccountActions({ locale, person }: {
+  locale: Locale;
+  person: { user_id: string; full_name: string; account_state: AccountState; token_version: number };
+}) {
+  const qc = useQueryClient();
+  const [decision, setDecision] = useState<AccountChange | null>(null);
+  const change = useMutation({
+    mutationFn: (data: AccountChange) => changeWorkerState({ data }),
+    onSuccess: () => toast.success(t(locale, "saved")),
+    onError: (error) => toast.error(t(locale, error.message.includes("ACCOUNT_STATE_CHANGED")
+      ? "accountChanged" : "accountUpdateFailed")),
+    onSettled: () => {
+      setDecision(null);
+      return qc.invalidateQueries({ predicate: ({ queryKey }) => queryKey[0] !== "htn-home" });
+    },
+  });
+  const actions = Object.keys(transitions[person.account_state]) as AccountAction[];
+  const action = decision?.action;
+  const reasons = action === "suspend" || action === "archive" || action === "reject"
+    ? decisionReasons[action] : [];
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {actions.map((key) => (
+        <Button key={key} size="sm" disabled={change.isPending}
+          variant={key === "reject" || key === "suspend" || key === "archive" ? "danger" : "outline"}
+          onClick={() => setDecision({
+            userId: person.user_id, action: key, expectedState: person.account_state, expectedVersion: person.token_version,
+          })}>
+          {t(locale, accountActions[key][0])}
+        </Button>
+      ))}
+      {decision && (
+        <Sheet open title={t(locale, accountActions[decision.action][0])}
+          onOpenChange={(open) => { if (!open && !change.isPending) setDecision(null); }}>
+          <p className="font-medium"><bdi>{person.full_name}</bdi></p>
+          <p className="text-sm leading-relaxed text-muted">{t(locale, accountActions[decision.action][1])}</p>
+          {reasons.length > 0 && (
+            <label className="grid gap-2 text-sm">
+              {t(locale, "accountReason")}
+              <select className="min-h-11 rounded-lg border border-line bg-elevated px-3"
+                disabled={change.isPending} value={decision.reason ?? ""}
+                onChange={(e) => setDecision({ ...decision, reason: e.target.value as DecisionReason })}>
+                <option value="" disabled>{t(locale, "accountReason")}</option>
+                {reasons.map((reason) => <option key={reason} value={reason}>{t(locale, reasonLabels[reason])}</option>)}
+              </select>
+            </label>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={change.isPending} onClick={() => setDecision(null)}>
+              {t(locale, "cancel")}
+            </Button>
+            <Button disabled={change.isPending || (reasons.length > 0 && !decision.reason)}
+              onClick={() => change.mutate(decision)}>
+              {t(locale, accountActions[decision.action][0])}
+            </Button>
+          </div>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["htn-queue"], queryFn: () => listFlagged() });
   const attRequests = useQuery({
@@ -1067,6 +1188,7 @@ function Queue({ locale }: { locale: Locale }) {
                         </div>
                       </div>
 
+                      {viewOnly ? null : (
                       <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                         <Button
                           variant="outline"
@@ -1097,6 +1219,7 @@ function Queue({ locale }: { locale: Locale }) {
                           {t(locale, "approveRequest")}
                         </Button>
                       </div>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -1149,6 +1272,7 @@ function Queue({ locale }: { locale: Locale }) {
                         </p>
                       </div>
 
+                      {viewOnly ? null : (
                       <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                         <Button
                           variant="outline"
@@ -1180,6 +1304,7 @@ function Queue({ locale }: { locale: Locale }) {
                           {t(locale, "approveRequest")}
                         </Button>
                       </div>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -1216,6 +1341,7 @@ function Queue({ locale }: { locale: Locale }) {
                           <FlagChip reason={row.flag_reason} />
                         </div>
                       </div>
+                      {viewOnly ? null : (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1227,6 +1353,7 @@ function Queue({ locale }: { locale: Locale }) {
                       >
                         {t(locale, "review")}
                       </Button>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -1251,79 +1378,62 @@ function Queue({ locale }: { locale: Locale }) {
                     <div>
                       <p className="text-sm font-semibold text-fg">{p.full_name || p.email}</p>
                       <p className="font-mono text-xs text-faint">
-                        {p.pending_device_id ? t(locale, "pendingDeviceTitle") : t(locale, "accountPending")}
+                        {p.active ? t(locale, "pendingDeviceTitle") : t(locale, "pendingRegistration")}
                       </p>
-                      {p.pending_device_id ? (
+                      {p.active && p.pending_device_id ? (
                         <p className="font-mono text-[11px] text-faint truncate max-w-[200px]" title={p.pending_device_id}>
                           {p.pending_device_id}
                         </p>
                       ) : null}
                     </div>
-                    <div className="flex gap-2 shrink-0">
-                      {p.pending_device_id ? (
-                        <Button
-                          size="sm"
-                          className="h-9 px-3 text-xs"
-                          onClick={async () => {
-                            try {
-                              await approveDevice({
-                                data: {
-                                  userId: p.user_id,
-                                  expectedDeviceId: p.pending_device_id!,
-                                },
-                              });
-                            } catch (err: unknown) {
-                              const msg = err instanceof Error ? err.message : String(err);
-                              if (msg.includes("DEVICE_REQUEST_CHANGED") || msg.includes("NO_PENDING_DEVICE")) {
-                                toast.error(t(locale, "deviceRequestChanged"));
-                              } else {
-                                toast.error(msg);
+                    {viewOnly ? null : !p.active ? <AccountActions locale={locale} person={p} /> : (
+                      <div className="flex flex-wrap gap-2">
+                        {p.pending_device_id ? (
+                          <Button
+                            size="sm"
+                            className="h-9 px-3 text-xs"
+                            onClick={async () => {
+                              try {
+                                await approveDevice({
+                                  data: {
+                                    userId: p.user_id,
+                                    expectedDeviceId: p.pending_device_id!,
+                                  },
+                                });
+                              } catch (err: unknown) {
+                                const msg = err instanceof Error ? err.message : String(err);
+                                if (msg.includes("DEVICE_REQUEST_CHANGED") || msg.includes("NO_PENDING_DEVICE")) {
+                                  toast.error(t(locale, "deviceRequestChanged"));
+                                } else {
+                                  toast.error(msg);
+                                }
                               }
-                            }
-                            refresh();
-                          }}
-                        >
-                          {t(locale, "approveDevice")}
-                        </Button>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        className="h-9 px-3 text-xs"
-                        onClick={async () => {
-                          const ar = locale === "ar";
-                          const name = p.full_name || p.email;
-                          if (!window.confirm(p.pending_device_id
-                            ? (ar ? `رفض هاتف ${name}؟` : `Reject the new phone for ${name}?`)
-                            : (ar ? `حذف حساب ${name}؟` : `Delete the account of ${name}? This cannot be undone.`))) return;
-                          try {
-                            if (p.pending_device_id) {
-                              await rejectDevice({ data: { userId: p.user_id, expectedDeviceId: p.pending_device_id } });
-                            } else {
-                              await removeSignup({ data: { userId: p.user_id } });
-                            }
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : "Failed");
-                          }
-                          refresh();
-                        }}
-                      >
-                        {locale === "ar" ? "رفض" : "Reject"}
-                      </Button>
-                      {!p.active ? (
+                              refresh();
+                            }}
+                          >
+                            {t(locale, "approveDevice")}
+                          </Button>
+                        ) : null}
                         <Button
                           size="sm"
-                          variant={p.pending_device_id ? "outline" : "primary"}
+                          variant="danger"
                           className="h-9 px-3 text-xs"
                           onClick={async () => {
-                            await setWorkerActive({ data: { userId: p.user_id, active: true } });
+                            const ar = locale === "ar";
+                            const name = p.full_name || p.email;
+                            if (!window.confirm(ar ? `رفض هاتف ${name}؟` : `Reject the new phone for ${name}?`)) return;
+                            try {
+                              await rejectDevice({ data: { userId: p.user_id, expectedDeviceId: p.pending_device_id! } });
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : "Failed");
+                            }
                             refresh();
                           }}
                         >
-                          {t(locale, "activate")}
+                          {locale === "ar" ? "رفض" : "Reject"}
                         </Button>
-                      ) : null}
-                    </div>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1428,13 +1538,61 @@ function Queue({ locale }: { locale: Locale }) {
   );
 }
 
+function asRole(role: string): Role {
+  return role === "admin" || role === "ceo" || role === "manager" || role === "senior" ? role : "employee";
+}
+
+function roleLabel(locale: Locale, role: string): Msg {
+  if (role === "admin") return "roleAdmin";
+  if (role === "ceo") return "roleCeo";
+  if (role === "manager") return "roleManager";
+  if (role === "senior") return "roleSenior";
+  return "roleEmployee";
+}
+
+function PrivilegeQueue({
+  locale,
+  viewOnly,
+  actorId,
+  onDone,
+}: {
+  locale: Locale;
+  viewOnly: boolean;
+  actorId: string;
+  onDone: () => void;
+}) {
+  const list = useQuery({ queryKey: ["privilege-requests"], queryFn: () => listPrivilegeRequests() });
+  const pending = (list.data?.rows ?? []).filter((row) => row.status === "pending");
+  if (pending.length === 0) return null;
+  return (
+    <Panel className="mt-3 grid gap-2">
+      <h2 className="text-start text-sm font-semibold">{t(locale, "privilegeRequests")}</h2>
+      {pending.map((row) => (
+        <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>{row.full_name} · {t(locale, roleLabel(locale, row.requested_role))}</span>
+          {!viewOnly && row.requested_by !== actorId ? (
+            <span className="flex gap-2">
+              <Button className="min-h-11" onClick={() => decidePrivilegeRequest({ data: { requestId: row.id, decision: "approved" } }).then(onDone).catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))}>{t(locale, "approve")}</Button>
+              <Button className="min-h-11" variant="outline" onClick={() => decidePrivilegeRequest({ data: { requestId: row.id, decision: "rejected" } }).then(onDone).catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))}>{t(locale, "deny")}</Button>
+            </span>
+          ) : (
+            <span className="text-muted">{t(locale, "privilegePending")}</span>
+          )}
+        </div>
+      ))}
+    </Panel>
+  );
+}
+
 function People({ locale, home }: { locale: Locale; home: HomeData }) {
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [mobileListOpen, setMobileListOpen] = useState(false);
+  const [includeInactive, setIncludeInactive] = useState(false);
+  const viewOnly = home.me.role === "ceo";
   const list = useQuery({
-    queryKey: ["htn-workers", q],
-    queryFn: () => listWorkers({ data: { q, includeInactive: true, pageSize: 500 } }),
+    queryKey: ["htn-workers", q, includeInactive],
+    queryFn: () => listWorkers({ data: { q, includeInactive, pageSize: 500 } }),
   });
   const detail = useQuery({
     queryKey: ["htn-worker", selected],
@@ -1445,6 +1603,9 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["htn-workers"] });
     void qc.invalidateQueries({ queryKey: ["htn-worker"] });
+    void qc.invalidateQueries({ queryKey: ["htn-queue"] });
+    void qc.invalidateQueries({ queryKey: ["htn-overview"] });
+    void qc.invalidateQueries({ queryKey: ["privilege-requests"] });
   };
 
   return (
@@ -1453,6 +1614,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
         <div className="flex items-center justify-between gap-3">
           <h1 className="font-display text-2xl font-semibold">{t(locale, "people")}</h1>
         </div>
+        <PrivilegeQueue locale={locale} viewOnly={viewOnly} actorId={home.me.user_id} onDone={refresh} />
         {selected && mobileListOpen ? (
           <Button
             variant="ghost"
@@ -1463,7 +1625,15 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
             ← {t(locale, "viewDetails")}
           </Button>
         ) : null}
-        <CreatePerson locale={locale} onDone={refresh} />
+        {viewOnly ? (
+          <p className="mt-3 text-start text-sm text-muted">{t(locale, "ceoViewOnly")}</p>
+        ) : (
+          <CreatePerson locale={locale} onDone={refresh} />
+        )}
+        <label className="mt-3 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={includeInactive} onChange={(e) => setIncludeInactive(e.target.checked)} />
+          {t(locale, "showInactive")}
+        </label>
         <input
           className="mt-3 h-11 w-full rounded-lg border border-line bg-elevated px-3 text-sm"
           placeholder={t(locale, "search")}
@@ -1484,7 +1654,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
                     setSelected(row.user_id);
                     setMobileListOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-start ${
+                  className={`flex min-h-11 w-full items-center justify-between rounded-lg px-3 py-2.5 text-start ${
                     selected === row.user_id ? "bg-elevated" : "hover:bg-surface"
                   }`}
                 >
@@ -1492,8 +1662,11 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
                     <span className="block text-sm font-medium">{row.full_name}</span>
                     <span className="font-mono text-xs text-faint">{loginName(row)}</span>
                   </span>
-                  <span className={`text-xs ${row.active ? "text-ok" : "text-warn"}`}>
-                    {row.active ? "ok" : "off"}
+                  <span className="text-end">
+                    <span className={`block text-xs ${row.active ? "text-ok" : "text-warn"}`}>
+                      {t(locale, accountLabels[row.account_state])}
+                    </span>
+                    <span className="block text-xs text-muted">{t(locale, roleLabel(locale, row.role))}</span>
                   </span>
                 </button>
               </li>
@@ -1529,9 +1702,12 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
           <Skeleton className="h-80" />
         ) : (
           <WorkerDetail
+            key={detail.data.user.user_id}
             locale={locale}
             data={detail.data}
             sites={home.sites}
+            actorId={home.me.user_id}
+            viewOnly={viewOnly}
             onDone={refresh}
           />
         )}
@@ -1543,19 +1719,29 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
 function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [role, setRole] = useState<Role>("employee");
+  const [pendingApproval, setPendingApproval] = useState(false);
+  const [issuedPassword, setIssuedPassword] = useState("");
   const save = useMutation({
-    mutationFn: () => createWorker({ data: { username, password, fullName, phone } }),
-    onSuccess: () => {
-      toast.success(t(locale, "created"));
+    mutationFn: () => createWorker({
+      data: {
+        username,
+        fullName,
+        phone,
+        role,
+        pendingApproval: role === "employee" ? pendingApproval : false,
+      },
+    }),
+    onSuccess: (result) => {
+      toast.success(result.privilegeRequestId ? t(locale, "privilegePending") : t(locale, "created"));
+      setIssuedPassword(result.temporaryPassword);
       setUsername("");
-      setPassword("");
       setFullName("");
       setPhone("");
-      setOpen(false);
-      onDone();
+      setRole("employee");
+      setPendingApproval(false);
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
@@ -1571,12 +1757,47 @@ function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" placeholder={t(locale, "username")} value={username} onChange={(e) => setUsername(e.target.value)} />
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" placeholder={t(locale, "fullName")} value={fullName} onChange={(e) => setFullName(e.target.value)} />
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" placeholder={t(locale, "phone")} value={phone} onChange={(e) => setPhone(e.target.value)} />
-      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" type="password" placeholder={t(locale, "password")} value={password} onChange={(e) => setPassword(e.target.value)} />
+      <label className="grid gap-1 text-start text-sm">
+        {t(locale, "role")}
+        <select
+          className="min-h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
+          value={role}
+          onChange={(e) => {
+            const next = asRole(e.target.value);
+            setRole(next);
+            if (next !== "employee") setPendingApproval(false);
+          }}
+        >
+          <option value="employee">{t(locale, "roleEmployee")}</option>
+          <option value="manager">{t(locale, "roleManager")}</option>
+          <option value="senior">{t(locale, "roleSenior")}</option>
+          <option value="admin">{t(locale, "roleAdmin")}</option>
+          <option value="ceo">{t(locale, "roleCeo")}</option>
+        </select>
+      </label>
+      <p className="text-sm text-muted">{t(locale, "invitePasswordHint")}</p>
+      {issuedPassword ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-ok/30 bg-bg px-3 py-2">
+          <div>
+            <p className="font-mono text-sm font-medium">{issuedPassword}</p>
+            <p className="text-[11px] text-ok">{t(locale, "passwordOnce")}</p>
+          </div>
+          <Button type="button" variant="ghost" className="h-9 px-2" onClick={() => void copyText(issuedPassword, t(locale, "copied"))}>
+            <Copy className="size-3.5" />
+          </Button>
+        </div>
+      ) : null}
+      {role === "employee" ? (
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" checked={pendingApproval} onChange={(e) => setPendingApproval(e.target.checked)} />
+          {t(locale, "requireApproval")}
+        </label>
+      ) : null}
       <div className="flex gap-2">
         <Button disabled={save.isPending} onClick={() => save.mutate()}>
           {t(locale, "addPerson")}
         </Button>
-        <Button variant="ghost" onClick={() => setOpen(false)}>
+        <Button variant="ghost" onClick={() => { setOpen(false); setIssuedPassword(""); onDone(); }}>
           {t(locale, "close")}
         </Button>
       </div>
@@ -1588,9 +1809,13 @@ function WorkerDetail({
   locale,
   data,
   sites,
+  actorId,
+  viewOnly,
   onDone,
 }: {
   locale: Locale;
+  actorId: string;
+  viewOnly: boolean;
   data: Awaited<ReturnType<typeof workerDetail>>;
   sites: HomeData["sites"];
   onDone: () => void;
@@ -1598,8 +1823,9 @@ function WorkerDetail({
   const u = data.user;
   const [task, setTask] = useState("");
   const [siteId, setSiteId] = useState(sites[0]?.id ?? 0);
-  const [newPass, setNewPass] = useState("");
   const [revealedPass, setRevealedPass] = useState("");
+  const [nextRole, setNextRole] = useState<Role>(asRole(u.role));
+  const [savingRole, setSavingRole] = useState(false);
   const today = cairoDate();
   const uname = loginName(u);
   return (
@@ -1607,6 +1833,9 @@ function WorkerDetail({
       <div>
         <h2 className="font-display text-xl font-semibold">{u.full_name}</h2>
         <p className="font-mono text-xs text-muted">{u.email}</p>
+        <p className="mt-2 text-sm font-medium">{t(locale, accountLabels[u.account_state])}</p>
+        <p className="mt-1 text-sm text-muted">{t(locale, roleLabel(locale, u.role))}</p>
+        {!viewOnly && u.user_id !== actorId && <AccountActions locale={locale} person={u} />}
       </div>
       <div className="rounded-xl border border-line bg-elevated p-3">
         <Kicker>{t(locale, "loginAs")}</Kicker>
@@ -1621,6 +1850,26 @@ function WorkerDetail({
           </Button>
         </div>
         <p className="mt-2 text-xs text-faint">{t(locale, "passwordHidden")}</p>
+        {!viewOnly && isFieldRole(u.role) ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-3 min-h-11"
+            onClick={async () => {
+              try {
+                const result = await resetWorkerPassword({ data: { userId: u.user_id } });
+                setRevealedPass(result.temporaryPassword);
+                toast.success(t(locale, "passwordReset"));
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "Failed");
+              }
+            }}
+          >
+            {t(locale, "resetPassword")}
+          </Button>
+        ) : !viewOnly ? (
+          <p className="mt-2 text-xs text-muted">{t(locale, "privilegedResetBlocked")}</p>
+        ) : null}
         {revealedPass ? (
           <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-ok/30 bg-bg px-3 py-2">
             <div>
@@ -1637,104 +1886,81 @@ function WorkerDetail({
         <Stat label={t(locale, "daysPresent")} value={`${data.monthly.daysPresent}/${data.monthly.daysInMonth}`} />
         <Stat label={t(locale, "monthlyHours")} value={`${data.hours.totalHours}h`} />
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          onClick={async () => {
-            await resetDevice({ data: { userId: u.user_id } });
-            onDone();
-          }}
-        >
-          {t(locale, "resetDevice")}
-        </Button>
-        <Button
-          variant="outline"
-          onClick={async () => {
-            await forceLogout({ data: { userId: u.user_id } });
-            toast.success(t(locale, "forceLogout"));
-          }}
-        >
-          {t(locale, "forceLogout")}
-        </Button>
-        <Button
-          variant="danger"
-          onClick={async () => {
-            await setWorkerActive({ data: { userId: u.user_id, active: !u.active } });
-            onDone();
-          }}
-        >
-          {u.active ? t(locale, "deactivate") : t(locale, "activate")}
-        </Button>
-        <Button
-          variant="outline"
-          onClick={async () => {
-            await setWorkerRole({ data: { userId: u.user_id, role: u.role === "admin" ? "employee" : "admin" } });
-            onDone();
-          }}
-        >
-          {u.role === "admin" ? t(locale, "makeWorker") : t(locale, "makeAdmin")}
-        </Button>
-        <Button
-          variant="danger"
-          onClick={async () => {
-            if (!window.confirm(t(locale, "confirmDeleteWorker"))) return;
-            try {
-              await deleteWorker({ data: { userId: u.user_id } });
-              toast.success(t(locale, "workerDeleted"));
-              onDone();
-            } catch (e) {
-              const msg = e instanceof Error ? e.message : "";
-              if (msg.startsWith("HAS_ATTENDANCE_HISTORY")) {
-                // Deleting is blocked by default because it also erases
-                // payroll/attendance history — offer that as an explicit,
-                // separate choice instead of silently just deactivating.
-                if (window.confirm(t(locale, "confirmForceDeleteWorker"))) {
-                  await deleteWorker({ data: { userId: u.user_id, force: true } });
-                  toast.success(t(locale, "workerDeleted"));
-                } else {
-                  toast.error(t(locale, "workerHasHistoryDeactivated"));
-                  await setWorkerActive({ data: { userId: u.user_id, active: false } });
-                }
+      {!viewOnly ? (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            className="min-h-11"
+            onClick={async () => {
+              try {
+                await resetDevice({ data: { userId: u.user_id } });
                 onDone();
-              } else {
-                toast.error(msg || "Failed");
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "Failed");
               }
-            }
-          }}
-        >
-          {t(locale, "deleteWorkerPermanently")}
-        </Button>
-      </div>
-      <div className="flex gap-2">
-        <input
-          className="h-11 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm"
-          type="text"
-          autoComplete="off"
-          placeholder={t(locale, "newPassword")}
-          value={newPass}
-          onChange={(e) => setNewPass(e.target.value)}
-        />
-        <Button type="button" variant="ghost" onClick={() => setNewPass(randomPassword())}>
-          {t(locale, "generatePassword")}
-        </Button>
-        <Button
-          variant="outline"
-          disabled={newPass.length < 8}
-          onClick={async () => {
-            await resetWorkerPassword({ data: { userId: u.user_id, newPassword: newPass } });
-            setRevealedPass(newPass);
-            setNewPass("");
-            toast.success(t(locale, "passwordReset"));
-          }}
-        >
-          {t(locale, "resetPassword")}
-        </Button>
-      </div>
+            }}
+          >
+            {t(locale, "resetDevice")}
+          </Button>
+          <Button
+            variant="outline"
+            className="min-h-11"
+            onClick={async () => {
+              try {
+                await forceLogout({ data: { userId: u.user_id } });
+                toast.success(t(locale, "forceLogout"));
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "Failed");
+              }
+            }}
+          >
+            {t(locale, "forceLogout")}
+          </Button>
+        </div>
+      ) : null}
+      {!viewOnly && u.user_id !== actorId ? (
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="grid min-w-40 flex-1 gap-1 text-start text-sm">
+            {t(locale, "role")}
+            <select
+              className="min-h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
+              value={nextRole}
+              onChange={(e) => setNextRole(asRole(e.target.value))}
+            >
+              <option value="employee">{t(locale, "roleEmployee")}</option>
+              <option value="manager">{t(locale, "roleManager")}</option>
+              <option value="senior">{t(locale, "roleSenior")}</option>
+              <option value="admin">{t(locale, "roleAdmin")}</option>
+              <option value="ceo">{t(locale, "roleCeo")}</option>
+            </select>
+          </label>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            disabled={savingRole || nextRole === asRole(u.role)}
+            onClick={async () => {
+              setSavingRole(true);
+              try {
+                const result = await setWorkerRole({ data: { userId: u.user_id, role: nextRole, title: u.title ?? undefined } });
+                toast.success(result.pending ? t(locale, "privilegePending") : t(locale, "saved"));
+                onDone();
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "Failed");
+              } finally {
+                setSavingRole(false);
+              }
+            }}
+          >
+            {t(locale, "saveRole")}
+          </Button>
+        </div>
+      ) : null}
       <div>
         <Kicker>{t(locale, "hoursHeat")}</Kicker>
         <HoursHeat days={data.hours.days} />
       </div>
-      <div>
+      {!viewOnly && u.active && <div>
         <Kicker>{t(locale, "assign")}</Kicker>
         <div className="grid gap-2 md:grid-cols-2">
           <select
@@ -1768,7 +1994,7 @@ function WorkerDetail({
         >
           {t(locale, "assign")}
         </Button>
-      </div>
+      </div>}
       <div>
         <Kicker>{t(locale, "history")}</Kicker>
         <ul className="grid gap-1">
@@ -1805,7 +2031,7 @@ function startOfMonthIso() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
 }
 
-function Attendance({ locale }: { locale: Locale }) {
+function Attendance({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<{ id: string; name: string } | null>(null);
@@ -1848,7 +2074,7 @@ function Attendance({ locale }: { locale: Locale }) {
   });
 
   const list = useQuery({
-    queryKey: ["htn-workers", q],
+    queryKey: ["htn-workers", q, "attendance"],
     queryFn: () => listWorkers({ data: { q, includeInactive: true, pageSize: 500 } }),
   });
 
@@ -2006,9 +2232,11 @@ function Attendance({ locale }: { locale: Locale }) {
       <div className={selected && !mobileWorkerListOpen ? "hidden lg:block" : "block"}>
         <div className="flex items-center justify-between gap-2">
           <h1 className="font-display text-2xl font-semibold">{t(locale, "attendance")}</h1>
+          {viewOnly ? null : (
           <Button size="sm" onClick={() => openManualEntry()}>
             {t(locale, "addManualPunch")}
           </Button>
+          )}
         </div>
         {selected && mobileWorkerListOpen ? (
           <Button
@@ -2084,9 +2312,11 @@ function Attendance({ locale }: { locale: Locale }) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-semibold">{selected.name}</h2>
                 <div className="flex items-center gap-2">
+                  {viewOnly ? null : (
                   <Button variant="outline" size="sm" onClick={() => openManualEntry(selected.id)}>
                     {t(locale, "addManualPunch")}
                   </Button>
+                  )}
                   <Button variant="outline" size="sm" onClick={downloadCsv}>
                     <Download className="me-1.5 size-3.5" />
                     {t(locale, "attDownloadCsv")}
@@ -2293,7 +2523,7 @@ function Attendance({ locale }: { locale: Locale }) {
                                         </td>
                                         <td className="py-2.5 pe-4 text-end">
                                           <div className="flex items-center justify-end gap-1">
-                                            {!p.is_reversed ? (
+                                            {!p.is_reversed && !viewOnly ? (
                                               <Button
                                                 variant="ghost"
                                                 size="sm"
@@ -2312,7 +2542,7 @@ function Attendance({ locale }: { locale: Locale }) {
                                               >
                                                 {t(locale, "reversePunch")}
                                               </Button>
-                                            ) : (
+                                            ) : !p.is_reversed ? null : (
                                               <span
                                                 className="text-[11px] text-muted italic max-w-[120px] truncate"
                                                 title={p.reversal_reason ?? ""}
@@ -2389,7 +2619,7 @@ function Attendance({ locale }: { locale: Locale }) {
                                         ) : (
                                           <FlagChip reason={p.flag_reason} />
                                         )}
-                                        {!p.is_reversed ? (
+                                        {!p.is_reversed && !viewOnly ? (
                                           <Button
                                             variant="ghost"
                                             size="sm"
@@ -2470,7 +2700,7 @@ function Attendance({ locale }: { locale: Locale }) {
                     applyWorkerDefaults(uid);
                   }}
                 >
-                  {(list.data?.rows ?? []).map((w) => (
+                  {(list.data?.rows ?? []).filter((w) => w.active).map((w) => (
                     <option key={w.user_id} value={w.user_id}>
                       {w.full_name} ({loginName(w)})
                     </option>
@@ -2727,7 +2957,7 @@ function Attendance({ locale }: { locale: Locale }) {
   );
 }
 
-function Sites({ locale }: { locale: Locale }) {
+function Sites({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const q = useQuery({ queryKey: ["htn-sites"], queryFn: () => listSites() });
   const groupsQ = useQuery({ queryKey: ["htn-site-groups"], queryFn: () => listSiteGroups() });
   const [editing, setEditing] = useState<number | "new" | null>(null);
@@ -2751,9 +2981,11 @@ function Sites({ locale }: { locale: Locale }) {
     <div>
       <div className="flex items-center justify-between">
         <h1 className="font-display text-2xl font-semibold">{t(locale, "sites")}</h1>
+        {viewOnly ? null : (
         <Button variant="outline" onClick={() => setEditing("new")}>
           {t(locale, "createSite")}
         </Button>
+        )}
       </div>
       <div className="mt-4 grid gap-5">
         {sections.length === 0 ? <Empty>{t(locale, "sites")}</Empty> : null}
@@ -2794,10 +3026,11 @@ function Sites({ locale }: { locale: Locale }) {
         onOpenChange={(open) => {
           if (!open) setEditing(null);
         }}
-        title={editing === "new" ? t(locale, "createSite") : t(locale, "editSite")}
+        title={editing === "new" ? t(locale, "createSite") : viewOnly ? t(locale, "sites") : t(locale, "editSite")}
       >
         <SiteForm
           locale={locale}
+          viewOnly={viewOnly}
           groups={groupsQ.data?.rows ?? []}
           initial={
             current ?? {
@@ -2828,8 +3061,10 @@ function SiteForm({
   isNew,
   onDone,
   groups,
+  viewOnly,
 }: {
   locale: Locale;
+  viewOnly: boolean;
   initial: {
     id: number;
     name: string;
@@ -2934,6 +3169,7 @@ function SiteForm({
           <input
             className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm"
             value={mapsUrl}
+            disabled={viewOnly}
             onChange={(e) => setMapsUrl(e.target.value)}
             onPaste={(e) => {
               const text = e.clipboardData.getData("text");
@@ -2944,6 +3180,7 @@ function SiteForm({
             }}
             placeholder="https://maps.app.goo.gl/…"
           />
+          {viewOnly ? null : (
           <Button
             type="button"
             variant="outline"
@@ -2952,11 +3189,12 @@ function SiteForm({
           >
             {t(locale, "applyLink")}
           </Button>
+          )}
         </div>
         <span className="text-xs text-faint">{t(locale, "mapsLinkHint")}</span>
       </label>
-      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder={t(locale, "name")} />
-      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={address} onChange={(e) => setAddress(e.target.value)} placeholder={t(locale, "address")} />
+      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={name} disabled={viewOnly} onChange={(e) => setName(e.target.value)} placeholder={t(locale, "name")} />
+      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={address} disabled={viewOnly} onChange={(e) => setAddress(e.target.value)} placeholder={t(locale, "address")} />
       <label className="grid gap-1.5">
         <span className="text-xs font-medium text-muted">{t(locale, "siteGroup")}</span>
         {addingGroup ? (
@@ -2985,6 +3223,7 @@ function SiteForm({
             <select
               className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm"
               value={groupId ?? ""}
+              disabled={viewOnly}
               onChange={(e) => setGroupId(e.target.value ? Number(e.target.value) : null)}
             >
               <option value="">{t(locale, "ungroupedSites")}</option>
@@ -2994,17 +3233,20 @@ function SiteForm({
                 </option>
               ))}
             </select>
+            {viewOnly ? null : (
             <Button type="button" variant="outline" onClick={() => setAddingGroup(true)}>
               {t(locale, "newSiteGroup")}
             </Button>
+            )}
           </div>
         )}
       </label>
       <div className="grid grid-cols-3 gap-2">
-        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={lat} onChange={(e) => setLat(e.target.value)} placeholder={t(locale, "lat")} />
-        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={lng} onChange={(e) => setLng(e.target.value)} placeholder={t(locale, "lng")} />
-        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={radius} onChange={(e) => setRadius(e.target.value)} placeholder={t(locale, "radius")} />
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={lat} disabled={viewOnly} onChange={(e) => setLat(e.target.value)} placeholder={t(locale, "lat")} />
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={lng} disabled={viewOnly} onChange={(e) => setLng(e.target.value)} placeholder={t(locale, "lng")} />
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={radius} disabled={viewOnly} onChange={(e) => setRadius(e.target.value)} placeholder={t(locale, "radius")} />
       </div>
+      {viewOnly ? null : (
       <Button
         variant="outline"
         onClick={() => {
@@ -3016,7 +3258,8 @@ function SiteForm({
       >
         {t(locale, "useLocation")}
       </Button>
-      <p className="text-xs text-faint">{t(locale, "tapMap")}</p>
+      )}
+      {viewOnly ? null : <p className="text-xs text-faint">{t(locale, "tapMap")}</p>}
       {Number.isFinite(latN) && Number.isFinite(lngN) ? (
         <OpsMap
           locale={locale}
@@ -3029,14 +3272,16 @@ function SiteForm({
               radius_meters: Number(radius) || 200,
             },
           ]}
-          pickable
+          pickable={!viewOnly}
           onPick={(c) => {
+            if (viewOnly) return;
             setLat(c.lat.toFixed(6));
             setLng(c.lng.toFixed(6));
           }}
           className="h-56"
         />
       ) : null}
+      {viewOnly ? null : (
       <div className="flex gap-2">
         <Button disabled={save.isPending} onClick={() => save.mutate(undefined)}>
           {t(locale, "save")}
@@ -3079,11 +3324,12 @@ function SiteForm({
           )
         ) : null}
       </div>
+      )}
     </div>
   );
 }
 
-function Skills({ locale }: { locale: Locale }) {
+function Skills({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const q = useQuery({ queryKey: ["htn-skills"], queryFn: () => listSkills() });
   const workers = useQuery({
     queryKey: ["htn-workers", "skills"],
@@ -3104,7 +3350,7 @@ function Skills({ locale }: { locale: Locale }) {
     cur.levels[w.skill_id] = w.level;
     byUser.set(w.user_id, cur);
   }
-  const employeeRows = (workers.data?.rows ?? []).filter((r) => r.role === "employee");
+  const employeeRows = (workers.data?.rows ?? []).filter((r) => isFieldRole(r.role));
   const groups = new Map<string, typeof employeeRows>();
   for (const w of employeeRows) {
     const letter = (w.full_name.trim()[0] ?? "#").toLocaleUpperCase();
@@ -3168,6 +3414,7 @@ function Skills({ locale }: { locale: Locale }) {
                               <select
                                 className="h-9 rounded-md border border-line bg-elevated px-2 font-mono text-xs"
                                 value={byUser.get(w.user_id)?.levels[s.id] ?? 0}
+                                disabled={viewOnly}
                                 onChange={async (e) => {
                                   const level = Number(e.target.value);
                                   if (!level) return;
@@ -3198,6 +3445,7 @@ function Skills({ locale }: { locale: Locale }) {
           {employeeRows.length} {t(locale, "workersCount")} — {t(locale, "expandList")}
         </Empty>
       )}
+      {viewOnly ? null : (
       <Panel className="grid gap-2">
         <Kicker>{t(locale, "setNeed")}</Kicker>
         <div className="grid gap-2 md:grid-cols-4">
@@ -3242,6 +3490,7 @@ function Skills({ locale }: { locale: Locale }) {
           </Button>
         </div>
       </Panel>
+      )}
       <Panel>
         <Kicker>{t(locale, "coverage")}</Kicker>
         {(cover.data?.rows ?? []).length === 0 ? (
@@ -3265,7 +3514,7 @@ function Skills({ locale }: { locale: Locale }) {
   );
 }
 
-function Reports({ locale }: { locale: Locale }) {
+function Reports({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const q = useQuery({ queryKey: ["htn-admin-reports"], queryFn: () => adminReports() });
   const [statusFilter, setStatusFilter] = useState<"all" | "submitted" | "in_progress" | "resolved">("all");
   const [previewPhoto, setPreviewPhoto] = useState<{ url: string; title: string } | null>(null);
@@ -3414,6 +3663,12 @@ function Reports({ locale }: { locale: Locale }) {
                 </div>
 
                 <div className="flex shrink-0 flex-row sm:flex-col gap-1.5 self-end sm:self-start">
+                  {viewOnly || row.status === "resolved" ? (
+                    <StatusChip size="sm" variant={row.status === "resolved" ? "ok" : "warn"}>
+                      {row.status === "resolved" ? t(locale, "resolved") : row.status === "in_progress" ? t(locale, "inProgress") : row.status}
+                    </StatusChip>
+                  ) : (
+                    <>
                   {row.status === "submitted" ? (
                     <Button
                       variant="outline"
@@ -3439,10 +3694,8 @@ function Reports({ locale }: { locale: Locale }) {
                     >
                       {t(locale, "resolved")}
                     </Button>
-                  ) : (
-                    <StatusChip size="sm" variant="ok">
-                      {t(locale, "resolved")}
-                    </StatusChip>
+                  ) : null}
+                    </>
                   )}
                 </div>
               </div>
@@ -3478,7 +3731,7 @@ function Reports({ locale }: { locale: Locale }) {
   );
 }
 
-function LeaveDesk({ locale }: { locale: Locale }) {
+function LeaveDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const q = useQuery({ queryKey: ["htn-admin-leave"], queryFn: () => adminListLeave() });
   if (q.isLoading) return <Skeleton className="h-64" />;
   const rows = q.data?.rows ?? [];
@@ -3512,7 +3765,7 @@ function LeaveDesk({ locale }: { locale: Locale }) {
                 </StatusChip>
               </div>
             </div>
-            {row.status === "pending" ? (
+            {row.status === "pending" && !viewOnly ? (
               <div className="flex gap-2">
                 <Button
                   size="sm"

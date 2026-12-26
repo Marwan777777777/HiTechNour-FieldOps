@@ -13,16 +13,16 @@ import {
   createSurvey,
 } from "@/lib/server/comms";
 
-export function AdminBroadcast({ locale }: { locale: Locale }) {
+export function AdminBroadcast({ locale, viewOnly = false }: { locale: Locale; viewOnly?: boolean }) {
   return (
     <div className="grid gap-8 lg:grid-cols-2">
-      <Announce locale={locale} />
-      <Surveys locale={locale} />
+      <Announce locale={locale} viewOnly={viewOnly} />
+      <Surveys locale={locale} viewOnly={viewOnly} />
     </div>
   );
 }
 
-function Announce({ locale }: { locale: Locale }) {
+function Announce({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const q = useQuery({ queryKey: ["htn-announcements"], queryFn: () => adminListAnnouncements() });
@@ -39,6 +39,7 @@ function Announce({ locale }: { locale: Locale }) {
   return (
     <div className="grid gap-4">
       <h1 className="font-display text-2xl font-semibold">{t(locale, "announcements")}</h1>
+      {viewOnly ? null : (
       <Panel className="grid gap-2">
         <input
           className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
@@ -56,6 +57,7 @@ function Announce({ locale }: { locale: Locale }) {
           {t(locale, "publish")}
         </Button>
       </Panel>
+      )}
       {q.isLoading ? (
         <Skeleton className="h-32" />
       ) : q.data?.rows.length ? (
@@ -75,7 +77,7 @@ function Announce({ locale }: { locale: Locale }) {
   );
 }
 
-function Surveys({ locale }: { locale: Locale }) {
+function Surveys({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [openId, setOpenId] = useState<number | null>(null);
@@ -93,6 +95,7 @@ function Surveys({ locale }: { locale: Locale }) {
   return (
     <div className="grid gap-4">
       <h1 className="font-display text-2xl font-semibold">{t(locale, "surveys")}</h1>
+      {viewOnly ? null : (
       <Panel className="grid gap-2">
         <input
           className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
@@ -110,6 +113,7 @@ function Surveys({ locale }: { locale: Locale }) {
           {t(locale, "createSurvey")}
         </Button>
       </Panel>
+      )}
       {q.isLoading ? (
         <Skeleton className="h-32" />
       ) : q.data?.surveys.length ? (
@@ -126,6 +130,7 @@ function Surveys({ locale }: { locale: Locale }) {
                       {s.answers} {t(locale, "answers")} · {s.active ? t(locale, "live") : t(locale, "closed")}
                     </p>
                   </div>
+                  {viewOnly ? null : (
                   <Button
                     variant="outline"
                     onClick={async () => {
@@ -135,6 +140,7 @@ function Surveys({ locale }: { locale: Locale }) {
                   >
                     {s.active ? t(locale, "closeSurvey") : t(locale, "reopen")}
                   </Button>
+                  )}
                 </div>
                 {replies.length ? (
                   <button

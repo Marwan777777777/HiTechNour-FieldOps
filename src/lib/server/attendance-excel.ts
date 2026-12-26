@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import ExcelJS from "exceljs";
 import { authMiddleware } from "@/lib/auth/middleware";
-import { requireAdmin } from "./admin-guard";
+import { requireDesk } from "./admin-guard";
 import { getSql, type Sql } from "@/lib/db";
 import {
   cairoClock,
@@ -76,7 +76,7 @@ export async function buildAttendanceWorkbook(sql: Sql, from: string, to: string
   const data = { from, to };
   const workers = await sql<{ user_id: string; full_name: string; title: string | null }>`
       select user_id, full_name, title from profiles
-      where tenant_id = ${tenantId} and role = 'employee'
+      where tenant_id = ${tenantId} and role in ('employee', 'manager', 'senior')
       order by full_name`;
 
   const punches = await sql<{
@@ -311,7 +311,7 @@ export const exportAttendanceExcel = createServerFn({ method: "GET" })
   .validator((d: { from: string; to: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const wb = await buildAttendanceWorkbook(sql, data.from, data.to, context.tenantId);
     const buffer = await wb.xlsx.writeBuffer();

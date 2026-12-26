@@ -1,7 +1,7 @@
-import { requireMember } from "./access.ts";
+import { denySelfApproval, requireMember } from "./access.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
-import { adminMiddleware } from "./admin-guard";
+import { adminMiddleware, deskMiddleware } from "./admin-guard";
 import { getSql } from "@/lib/db";
 import { cairoDate } from "@/lib/geo";
 import { notifyAndPush } from "./notify";
@@ -85,7 +85,7 @@ export const myLeave = createServerFn({ method: "GET" })
   });
 
 export const adminListLeave = createServerFn({ method: "GET" })
-  .middleware([adminMiddleware])
+  .middleware([deskMiddleware])
   .handler(async ({ context }) => {
     const sql = await getSql();
     const rows = await sql<{
@@ -123,6 +123,7 @@ export const adminSetLeave = createServerFn({ method: "POST" })
     const reason = (data.reason ?? "").trim().slice(0, 500);
     const sql = await getSql();
     await requireMember(sql, context.tenantId, data.userId);
+    denySelfApproval(context.userId, data.userId);
     await sql`
       insert into leave_requests (user_id, kind, start_date, end_date, reason, status, reviewed_by, reviewed_at)
       values (${data.userId}, ${data.kind}, ${data.startDate}::date, ${data.endDate}::date, ${reason}, 'approved', ${context.userId}, now())`;
@@ -137,6 +138,11 @@ export const reviewLeave = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     if (data.status !== "approved" && data.status !== "denied") throw new Error("Invalid status.");
     const sql = await getSql();
+    const [pending] = await sql<{ user_id: string }>`
+      select user_id from leave_requests
+      where tenant_id = ${context.tenantId} and id = ${data.id} and status = 'pending'`;
+    if (!pending) throw new Error("Not found.");
+    denySelfApproval(context.userId, pending.user_id);
     const row = await sql<{ user_id: string; kind: string; start_date: string; end_date: string }>`
       update leave_requests set status = ${data.status}, reviewed_by = ${context.userId}, reviewed_at = now()
       where tenant_id = ${context.tenantId} and id = ${data.id} and status = 'pending'

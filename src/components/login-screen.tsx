@@ -15,6 +15,7 @@ import {
 import { authClient } from "@/lib/auth/client";
 import { type Locale, type Msg, t } from "@/lib/i18n";
 import { enforceMobileLogin } from "@/lib/server/device-gate";
+import { resolveLoginEmail } from "@/lib/server/login-resolve";
 import { BrandMark } from "./chrome";
 import "./login.css";
 
@@ -162,7 +163,14 @@ export function LoginScreen() {
     setBusy(true);
     setError(null);
     try {
-      const res = await authClient.signIn.email({ email: toAuthEmail(username), password: value });
+      const resolved = await resolveLoginEmail({
+        data: {
+          username,
+          slug: new URLSearchParams(location.search).get("slug"),
+          host: location.host,
+        },
+      }).catch(() => ({ email: toAuthEmail(username) }));
+      const res = await authClient.signIn.email({ email: resolved.email, password: value });
       if (res.error) {
         const { status, message, code } = res.error;
         setError(
@@ -181,8 +189,12 @@ export function LoginScreen() {
       try {
         await enforceMobileLogin();
       } catch (err) {
-        await authClient.signOut();
         const message = err instanceof Error ? err.message : "";
+        if (message.includes("PASSWORD_CHANGE_REQUIRED")) {
+          await navigate({ to: "/" });
+          return;
+        }
+        await authClient.signOut();
         setError(
           message.includes("MOBILE_ONLY")
             ? "mobileOnly"

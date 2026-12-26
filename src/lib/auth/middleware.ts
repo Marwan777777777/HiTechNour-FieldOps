@@ -50,8 +50,9 @@ function buildMiddleware() {
 }
 
 /**
- * Session-only check (no profile lookup). Use ONLY for `bootstrap` and any
- * function that must run before a profile exists.
+ * Session-only check (no profile lookup). Use ONLY for `bootstrap`, password
+ * change, the post-login device gate, and any function that must run before a
+ * profile exists.
  */
 export const sessionMiddleware = buildMiddleware();
 
@@ -66,6 +67,9 @@ export const authMiddleware = createMiddleware({ type: "function" })
     const { requireActor, TenantError } = await import("../server/tenant");
     const { UnauthorizedError } = await import("./verify.server");
     const actor = await requireActor(await getSql(), context.userId).catch((err) => {
+      if (err instanceof TenantError && err.code === "PASSWORD_CHANGE_REQUIRED") {
+        throw new Error("PASSWORD_CHANGE_REQUIRED");
+      }
       if (err instanceof TenantError) throw new UnauthorizedError();
       throw err;
     });

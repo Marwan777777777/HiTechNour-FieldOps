@@ -13,9 +13,20 @@ export async function requireMember(sql: Sql, tenantId: number, userId: string) 
   if (!member) throw new Error("WORKER_NOT_FOUND");
 }
 
+export async function requireActiveMember(sql: Sql, tenantId: number, userId: string) {
+  const [member] = await sql`select active from profiles
+    where tenant_id = ${tenantId} and user_id = ${userId} for update`;
+  if (!member) throw new Error("WORKER_NOT_FOUND");
+  if (!member.active) throw new Error("EMPLOYEE_INACTIVE");
+}
+
 export async function requireSite(sql: Sql, tenantId: number, siteId: number) {
   const [site] = await sql`select id from sites where tenant_id = ${tenantId} and id = ${siteId}`;
   if (!site) throw new Error("SITE_NOT_FOUND");
+}
+
+export function denySelfApproval(actorId: string, subjectId: string) {
+  if (actorId === subjectId) throw new Error("SELF_APPROVAL");
 }
 
 // Must run inside the mutation transaction. Serialize changes to the admin

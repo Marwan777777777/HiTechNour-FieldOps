@@ -203,11 +203,13 @@ export function Dashboard({
   open,
   attendance,
   manage,
+  viewOnly = false,
 }: {
   owner: string;
   locale: Locale;
   open: (site: number, view: string) => void;
   manage: () => void;
+  viewOnly?: boolean;
   attendance?: {
     totalWorkers: number;
     presentToday: number;
@@ -267,7 +269,7 @@ export function Dashboard({
         </div>
         <Button onClick={manage}>
           <Building2 size={17} />
-          {ar ? "إدارة المواقع" : "Manage sites"}
+          {viewOnly ? (ar ? "عرض المواقع" : "View sites") : ar ? "إدارة المواقع" : "Manage sites"}
         </Button>
       </div>
       {q.isError || q.isPaused ? <Load q={q} locale={locale} /> : null}
@@ -911,16 +913,20 @@ export function Workspace({
     photos = d.photos.filter(current);
   const reports = d.reports.filter((x) => history || !s || current(x)),
     expenses = d.expenses.filter((x) => history || !s || current(x));
+  const desk = Boolean(d.seeAll ?? d.admin);
+  const viewOnly = desk && !d.admin;
   const start = (action: string, row: Record<string, unknown> = {}, explicitSiteId?: number) => {
+    if (viewOnly) return;
     const targetSiteId = explicitSiteId ?? s?.id;
     if (targetSiteId) edit({ action, row, site: targetSiteId, event: crypto.randomUUID() });
   };
-  const add = (action: string) => (
-    <Button onClick={() => start(action)}>
-      <Plus size={16} />
-      {l(action)}
-    </Button>
-  );
+  const add = (action: string) =>
+    viewOnly ? null : (
+      <Button onClick={() => start(action)}>
+        <Plus size={16} />
+        {l(action)}
+      </Button>
+    );
   const empty = <p className="py-4 text-muted">{l("empty")}</p>;
   const photo = (id: number | null) => (id ? <Photo id={id} ar={ar} /> : null);
   const order = (x: (typeof orders)[number]) => (
@@ -940,9 +946,11 @@ export function Workspace({
           .map((p) => (
             <Photo key={p.id} id={p.id} ar={ar} />
           ))}
+        {viewOnly ? null : (
         <Button size="sm" variant="outline" onClick={() => start("task", x)}>
           {l("task")}
         </Button>
+        )}
       </div>
     </article>
   );
@@ -973,7 +981,7 @@ export function Workspace({
       .filter((x) => x.status === status)
       .reduce((v, x) => v + Math.round(x.amount * 100), 0) / 100;
   const historyAvailable = ["reports", "expenses"].includes(tab);
-  const workerRecords = mobile && !today && historyAvailable && !d.admin;
+  const workerRecords = mobile && !today && historyAvailable && !desk;
   const latestToday = (siteId: number) =>
     d.reports
       .filter((x) => x.site_id === siteId && x.user_id === owner && x.day === d.today)
@@ -1279,7 +1287,7 @@ export function Workspace({
           </select>
         )}
         <div className="ops-row">
-          {s && (
+          {s && !viewOnly && (
             <Button variant="outline" onClick={() => start("block")}>
               <TriangleAlert size={16} />
               {l("block")}
@@ -1419,7 +1427,7 @@ export function Workspace({
         ))}
       </>
     );
-  else if (tab === "orders" && workerTasks && !d.admin)
+  else if (tab === "orders" && workerTasks && !desk)
     content = (
       <WorkOrders key={s.id} locale={locale} orders={orders} today={d.today} label={l}
         edit={(x) => start("task", x)} evidence={(x) => photos.filter((p) => p.task_id === x.id)
@@ -1465,7 +1473,7 @@ export function Workspace({
                 </div>
               ))}
             </div>
-            <Quantities items={items} l={l} update={(x) => start("quantity", x)} />
+            <Quantities items={items} l={l} update={viewOnly ? undefined : (x) => start("quantity", x)} />
           </>
         ) : (
           empty
@@ -1507,7 +1515,7 @@ export function Workspace({
                 <p>{x.resolution}</p>
                 <div className="ops-row mt-2">
                   {photo(x.photo_id)}
-                  {x.status !== "resolved" && (
+                  {x.status !== "resolved" && !viewOnly && (
                     <Button variant="outline" size="sm" onClick={() => start("resolve", x)}>
                       {l("resolve")}
                     </Button>
@@ -1671,7 +1679,7 @@ export function Workspace({
       )}
       {(q.isError || q.isPaused) && <Load q={q} locale={locale} />}
       {!s && <small>{ar ? "لا توجد مواقع نشطة متاحة" : "No active sites available"}</small>}
-      <section className={workerTasks && tab === "orders" && !d.admin ? "min-w-0" : workerRecords ? "ops-list ops-panel wk-jobs mt-3 !p-4" : "ops-list ops-panel"}>{content}</section>
+      <section className={workerTasks && tab === "orders" && !desk ? "min-w-0" : workerRecords ? "ops-list ops-panel wk-jobs mt-3 !p-4" : "ops-list ops-panel"}>{content}</section>
       {editor && (
         <Form
           editor={editor}

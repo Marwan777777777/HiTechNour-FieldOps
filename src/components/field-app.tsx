@@ -13,7 +13,9 @@ import { Button } from "@/components/ui/button";
 import { AlertsBell } from "./alerts-bell";
 import { BiometricGate } from "./biometric-gate";
 import { BrandMark } from "./chrome";
+import { PasswordChangeGate } from "./password-change-gate";
 import { workerAccent } from "@/lib/worker-accent";
+import { canSeeAll } from "@/lib/server/types";
 import { WorkerApp } from "./worker-app";
 import { WorkerHeader } from "./worker/worker-header";
 
@@ -57,7 +59,7 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
    const root=document.documentElement
    root.dataset.theme=theme
    document.querySelector('meta[name=theme-color]')?.setAttribute('content',theme==='dark'?'#070B12':'#F6F8FC')
-   const color = home?.me.role === "admin" ? branding?.primaryColor
+   const color = canSeeAll(home?.me.role) ? branding?.primaryColor
      : workerAccent(branding?.primaryColor, theme === "dark");
    if(color && /^#[0-9a-f]{6}$/i.test(color)) root.style.setProperty("--tenant-brand", color)
    else root.style.removeProperty('--tenant-brand')
@@ -135,7 +137,18 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
     return <WorkspaceLoading locale={locale} branding={branding} error={boot.isError} paused={boot.isPaused} retry={() => { if (boot.isError || boot.isPaused) void boot.refetch(); else window.location.reload(); }} />;
   }
 
-  const isAdmin = home.me.role === "admin";
+  if (home.me.must_change_password) {
+    return (
+      <PasswordChangeGate
+        locale={locale}
+        onDone={() => {
+          void boot.refetch();
+        }}
+      />
+    );
+  }
+
+  const isDesk = canSeeAll(home.me.role);
   const handleToggleTheme = () => {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
@@ -155,7 +168,7 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
     void signOut();
   };
 
-  const shell = isAdmin ? (
+  const shell = isDesk ? (
     <div className="min-h-dvh bg-bg">
       <Toaster theme={theme} position="top-center" />
       <header className="flex items-center justify-between gap-1 border-b border-line px-3 py-2 bg-surface md:px-6">
@@ -164,7 +177,7 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
           <div className="min-w-0">
             <p className="truncate font-display text-sm font-semibold leading-none md:text-lg">{branding?.name||t(locale, "brand")}</p>
             <p className="hidden md:block mt-1 text-xs uppercase tracking-widest text-muted">
-              {t(locale, "adminDesk")}
+              {t(locale, home.me.role === "ceo" ? "ceoDesk" : "adminDesk")}
             </p>
           </div>
         </div>
@@ -225,7 +238,7 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
     </div>
   );
 
-  if (isAdmin) return shell;
+  if (isDesk) return shell;
 
   return (
     <BiometricGate locale={locale} userId={home.me.user_id} displayName={home.me.full_name}>

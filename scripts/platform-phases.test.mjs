@@ -1,0 +1,260 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { compileFunction } from "node:vm";
+import { createRequire } from "node:module";
+import ts from "typescript";
+import { setupTenants, toSql } from "./tenant-test-db.mjs";
+
+function handlers(pg, sql) {
+  const require = createRequire(import.meta.url);
+  const cache = new Map();
+  const chain = () => ({
+    steps: [],
+    client() { return this; },
+    validator() { return this; },
+    middleware(m) {
+      this.steps.push(...m.flatMap((v) => v.steps));
+      return this;
+    },
+    server(fn) {
+      this.steps.push(fn);
+      return this;
+    },
+    handler(fn) {
+      return (userId, data = {}) => {
+        const run = (i, context) =>
+          (this.steps[i] ?? fn)({
+            context,
+            data,
+            next: (args) => run(i + 1, { ...context, ...args.context }),
+          });
+        return run(0, { bearerToken: userId });
+      };
+    },
+  });
+  const mocks = {
+    "@tanstack/react-start": { createServerFn: chain, createMiddleware: chain },
+    "auth/isolation.server": { assertSameSiteRequest() {} },
+    "auth/verify.server": {
+      requireUserId: async (id) => id,
+      UnauthorizedError: class UnauthorizedError extends Error {
+        constructor() { super("Unauthorized"); }
+      },
+    },
+    "@tanstack/react-start/server": {
+      getRequest: () => ({ headers: { get: () => null } }),
+    },
+    db: { getSql: async () => sql, withTransaction: (fn) => pg.transaction((tx) => fn(toSql(tx))) },
+    "better-auth/crypto": {
+      hashPassword: async () => "synthetic",
+      verifyPassword: async () => true,
+    },
+  };
+  function load(id) {
+    if (Object.hasOwn(mocks, id)) return mocks[id];
+    if (cache.has(id)) return cache.get(id);
+    if (id.startsWith("node:") || id === "exceljs") return require(id);
+    const file = new URL("../src/lib/" + id + ".ts", import.meta.url);
+    const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+    });
+    const exported = {};
+    cache.set(id, exported);
+    compileFunction(outputText, ["exports", "require"], { filename: file.pathname })(
+      exported,
+      (spec) => {
+        if (spec.startsWith("@/lib/")) return load(spec.slice(6));
+        if (!spec.startsWith(".")) return load(spec);
+        const path = new URL(spec, file).pathname.split("/src/lib/").pop();
+        return load(path.replace(/\.ts$/, ""));
+      },
+    );
+    return exported;
+  }
+  return Object.assign(
+    {},
+    ...["org-structure", "grants", "platform", "projects", "contracts", "knowledge", "people", "login-resolve"].map(
+      (name) => load("server/" + name),
+    ),
+  );
+}
+
+test("F02-F10 platform foundation", async (t) => {
+  const { pg, sql } = await setupTenants();
+  t.after(() => pg.close());
+  const h = handlers(pg, sql);
+  const today = new Date().toISOString().slice(0, 10);
+
+  await sql`insert into profiles (user_id, full_name, role, active, tenant_id, username, email) values
+    ('htn_ceo', 'HTN CEO', 'ceo', true, 1, 'htnceo', 'htnceo@hitechnour.local'),
+    ('htn_mgr', 'Shared Manager', 'employee', true, 1, 'sharedmgr', 'sharedmgr@hitechnour.local'),
+    ('htn_other', 'Unrelated Manager', 'employee', true, 1, 'othermgr', 'othermgr@hitechnour.local'),
+    ('htn_hr', 'Staffing Reader', 'employee', true, 1, 'staffing', 'staffing@hitechnour.local'),
+    ('htn_pre', 'Presales Writer', 'employee', true, 1, 'presales', 'presales@hitechnour.local'),
+    ('htn_inst', 'Install Reviewer', 'employee', true, 1, 'install', 'install@hitechnour.local'),
+    ('acme_mgr', 'Acme Manager', 'employee', true, 2, 'sharedmgr', 'sharedmgr@acme.local')`;
+  await sql`insert into sites (id, name, lat, lng, radius_meters, tenant_id)
+    values (1, 'HQ Nasr City', 30.05, 31.33, 200, 1)
+    on conflict (id) do nothing`;
+  await sql`insert into assignments (user_id, site_id, start_date, end_date, status, tenant_id) values
+    ('htn_eng', 1, ${today}::date, ${today}::date, 'published', 1),
+    ('acme_eng', 501, ${today}::date, ${today}::date, 'published', 2)`;
+
+  await t.test("F02 worker in two departments and two teams", async () => {
+    const sales = await h.createDepartment("htn_admin", { name: "Sales desk" });
+    const install = await h.createDepartment("htn_admin", { name: "Install desk" });
+    const teamA = await h.createTeam("htn_admin", { name: "Crew A", departmentId: sales.id });
+    const teamB = await h.createTeam("htn_admin", { name: "Crew B" });
+    await h.addDepartmentMember("htn_admin", { departmentId: sales.id, userId: "htn_eng", primary: true });
+    await h.addDepartmentMember("htn_admin", { departmentId: install.id, userId: "htn_eng" });
+    await h.addTeamMember("htn_admin", { teamId: teamA.id, userId: "htn_eng" });
+    await h.addTeamMember("htn_admin", { teamId: teamB.id, userId: "htn_eng" });
+    await h.addReportingLine("htn_admin", { managerId: "htn_mgr", memberId: "htn_eng" });
+    await assert.rejects(h.addReportingLine("htn_admin", { managerId: "htn_eng", memberId: "htn_mgr" }), /REPORTING_CYCLE/);
+    await assert.rejects(h.createDepartment("acme_admin", { name: "Sales desk" }).then(async (created) => {
+      await h.addDepartmentMember("htn_admin", { departmentId: created.id, userId: "htn_eng" });
+    }), /DEPARTMENT_NOT_FOUND/);
+    const dir = await h.listOrgDirectory("htn_ceo");
+    assert.equal(dir.departmentMembers.filter((m) => m.user_id === "htn_eng").length, 2);
+    assert.equal(dir.teamMembers.filter((m) => m.user_id === "htn_eng").length, 2);
+    assert.equal(dir.unmatched.some((p) => p.user_id === "htn_admin"), true);
+    await assert.rejects(h.createDepartment("htn_ceo", { name: "Nope" }), /FORBIDDEN/);
+    const preview = await h.previewDepartmentArchive("htn_admin", { departmentId: sales.id });
+    assert.equal(preview.members.length >= 1, true);
+    await h.archiveDepartment("htn_admin", { departmentId: sales.id });
+    await h.restoreDepartment("htn_admin", { departmentId: sales.id });
+    t.sales = sales.id;
+    t.install = install.id;
+  });
+
+  await t.test("F03 scoped published assignments and zero rows for unrelated manager", async () => {
+    await h.createGrant("htn_admin", { userId: "htn_mgr", grantKind: "department_assignments_read", departmentId: t.sales });
+    await h.createGrant("htn_admin", { userId: "htn_mgr", grantKind: "department_assignments_read", departmentId: t.install });
+    await assert.rejects(h.createGrant("htn_admin", { userId: "htn_admin", grantKind: "department_assignments_read" }), /SELF_GRANT/);
+    const manager = await h.listScopedAssignments("htn_mgr", { from: today, to: today });
+    assert.equal(manager.count, 1);
+    assert.equal(manager.rows[0].user_id, "htn_eng");
+    const unrelated = await h.listScopedAssignments("htn_other", { from: today, to: today });
+    assert.equal(unrelated.count, 0);
+    const ceo = await h.listScopedAssignments("htn_ceo", { from: today, to: today });
+    assert.equal(ceo.count, 1);
+    const foreign = await h.listScopedAssignments("acme_admin", { from: today, to: today });
+    assert.equal(foreign.rows.some((r) => r.user_id === "htn_eng"), false);
+    await sql`insert into reporting_lines (tenant_id, manager_id, member_id, starts_on)
+      values (1, 'htn_other', 'htn_eng', ${today}::date)`;
+    const stillZero = await h.listScopedAssignments("htn_other", { from: today, to: today });
+    assert.equal(stillZero.count, 0);
+  });
+
+  await t.test("F04 expired delegation is recorded and named owners stay unset", async () => {
+    const created = await h.createDelegation("htn_admin", {
+      workflow: "contract",
+      toUserId: "htn_mgr",
+      startsOn: "2020-01-01",
+      endsOn: "2020-01-02",
+    });
+    const listed = await h.listDelegations("htn_ceo");
+    assert.equal(listed.rows.some((r) => r.id === created.id && r.ends_on === "2020-01-02"), true);
+    await assert.rejects(h.createDelegation("htn_admin", { workflow: "privilege", toUserId: "htn_admin" }), /SELF_DELEGATION/);
+  });
+
+  await t.test("F05 module disable and structured audit", async () => {
+    await h.setModuleEnabled("htn_admin", { key: "projects", enabled: false });
+    await assert.rejects(h.listProjects("htn_admin"), /MODULE_DISABLED/);
+    await h.setModuleEnabled("htn_admin", { key: "projects", enabled: true });
+    const audit = await h.listAuditEvents("htn_ceo");
+    assert.equal(audit.rows.some((r) => r.kind === "module_set"), true);
+    await assert.rejects(h.setModuleEnabled("htn_ceo", { key: "knowledge", enabled: false }), /FORBIDDEN/);
+  });
+
+  await t.test("F06 two projects can share a site and quote conversion is idempotent", async () => {
+    const customer = await h.createCustomer("htn_admin", { name: "Synthetic customer" });
+    const quote = await h.createQuotationRevision("htn_admin", { customerId: customer.id, revisionCode: "Q-1" });
+    await assert.rejects(h.convertQuotationToProject("htn_admin", { quotationId: quote.id, name: "Too soon" }), /QUOTE_NOT_APPROVED/);
+    await h.approveQuotationRevision("htn_admin", { quotationId: quote.id });
+    const first = await h.convertQuotationToProject("htn_admin", { quotationId: quote.id, name: "Project A", siteId: 1 });
+    const again = await h.convertQuotationToProject("htn_admin", { quotationId: quote.id, name: "Project A retry", siteId: 1 });
+    assert.equal(again.reused, true);
+    assert.equal(again.id, first.id);
+    const second = await h.createProject("htn_admin", { name: "Project B", customerId: customer.id, siteId: 1 });
+    const listed = await h.listProjects("htn_ceo");
+    assert.equal(listed.links.filter((l) => l.site_id === 1).length >= 2, true);
+    assert.equal(listed.projects.some((p) => p.id === second.id), true);
+    await assert.rejects(h.createCustomer("acme_admin", { name: "Synthetic customer" }).then(async () => {
+      await h.linkProjectSite("htn_admin", { projectId: first.id, siteId: 501 });
+    }), /SITE_NOT_FOUND/);
+  });
+
+  await t.test("F07 tenant-specific username resolution keeps existing credentials", async () => {
+    const htn = await h.lookupLoginEmail(sql, { username: "sharedmgr", slug: "hitechnour" });
+    const acme = await h.lookupLoginEmail(sql, { username: "sharedmgr", slug: "acme" });
+    assert.equal(htn.email, "sharedmgr@hitechnour.local");
+    assert.equal(acme.email, "sharedmgr@acme.local");
+    const created = await h.createWorker("acme_admin", { username: "sharedmgr2", fullName: "Acme Two" });
+    const [profile] = await sql`select email, tenant_id from profiles where user_id=${created.userId}`;
+    assert.equal(profile.tenant_id, 2);
+    assert.equal(profile.email, "sharedmgr2@acme.local");
+    const legacy = await h.lookupLoginEmail(sql, { username: "nobody-here", slug: "hitechnour" });
+    assert.equal(legacy.email, "nobody-here@hitechnour.local");
+  });
+
+  await t.test("F09 HR sees staffing after acceptance and not commercial notes", async () => {
+    await h.createGrant("htn_admin", { userId: "htn_pre", grantKind: "contract_presales" });
+    await h.createGrant("htn_admin", { userId: "htn_inst", grantKind: "contract_installation" });
+    await h.createGrant("htn_admin", { userId: "htn_hr", grantKind: "hr_staffing_read" });
+    const created = await h.createContractCase("htn_pre", {
+      title: "Synthetic contract",
+      siteId: 1,
+      scope: "Install controllers",
+      commercialNote: "PRICE-SECRET",
+    });
+    await h.submitContractCase("htn_pre", { caseId: created.id });
+    await assert.rejects(h.reviewContractCase("htn_pre", { caseId: created.id, decision: "accepted" }), /FORBIDDEN|SELF_APPROVAL/);
+    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "accepted" });
+    const beforeHr = await h.listStaffingRequests("htn_hr");
+    assert.equal(beforeHr.count, 0);
+    const before = await h.listStaffingRequests("htn_admin");
+    assert.equal(before.count, 0);
+    const first = await h.requestStaffing("htn_admin", {
+      caseId: created.id, startsOn: today, endsOn: today, headcount: 2, skills: "cabling",
+    });
+    const retry = await h.requestStaffing("htn_admin", {
+      caseId: created.id, startsOn: today, endsOn: today, headcount: 2, skills: "cabling",
+    });
+    assert.equal(retry.reused, true);
+    assert.equal(retry.id, first.id);
+    const hr = await h.listStaffingRequests("htn_hr");
+    assert.equal(hr.count, 1);
+    assert.equal(JSON.stringify(hr).includes("PRICE-SECRET"), false);
+    const hrCases = await h.listContractCases("htn_hr");
+    assert.equal(JSON.stringify(hrCases).includes("PRICE-SECRET"), false);
+    await assert.rejects(h.listStaffingRequests("htn_other"), /FORBIDDEN/);
+  });
+
+  await t.test("F10 exact search hides restricted and superseded manuals", async () => {
+    const open = await h.createManual("htn_admin", { title: "Controller guide", productModel: "JPS-CTRL" });
+    const first = await h.addManualRevision("htn_admin", { manualId: open.id, body: "Check address jumpers", approve: true });
+    await h.addManualRevision("htn_admin", { manualId: open.id, body: "Updated jumper map JPS-CTRL", approve: true });
+    const restricted = await h.createManual("htn_admin", {
+      title: "Restricted drawing", productModel: "JPS-CTRL", accessScope: "restricted",
+    });
+    await h.addManualRevision("htn_admin", { manualId: restricted.id, body: "Restricted JPS-CTRL wiring", approve: true });
+    const incident = await h.createIncident("htn_eng", {
+      symptom: "Controller unreachable after address change",
+      errorCode: "JPS-UNREACH",
+      productModel: "JPS-CTRL",
+    });
+    const worker = await h.searchKnowledge("htn_eng", { q: "jps-ctrl" });
+    assert.equal(worker.manuals.some((m) => m.title === "Restricted drawing"), false);
+    assert.equal(worker.manuals.some((m) => m.revision_id === first.id), false);
+    assert.equal(worker.incidents.some((i) => i.id === incident.id), true);
+    assert.equal(worker.incidents.find((i) => i.id === incident.id).resolution_status, "unresolved");
+    const ceo = await h.searchKnowledge("htn_ceo", { q: "JPS-UNREACH" });
+    assert.equal(ceo.incidents.length, 1);
+    await assert.rejects(h.openManualRevision("htn_eng", { revisionId: first.id }), /NOT_FOUND/);
+    const foreign = await h.searchKnowledge("acme_eng", { q: "jps-ctrl" });
+    assert.equal(foreign.count, 0);
+    await assert.rejects(h.resolveIncident("htn_admin", { incidentId: incident.id, status: "verified" }), /VERIFICATION_REQUIRED/);
+  });
+});

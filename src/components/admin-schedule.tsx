@@ -51,7 +51,7 @@ import { DailyBoard } from "./daily-board";
 
 type ViewMode = "board" | "site" | "overview" | "calendar";
 
-export function AdminSchedule({ locale }: { locale: Locale }) {
+export function AdminSchedule({ locale, viewOnly = false }: { locale: Locale; viewOnly?: boolean }) {
   const queryClient = useQueryClient();
   const today = cairoDate();
   const [selectedDate, setSelectedDate] = useState(today);
@@ -163,6 +163,7 @@ export function AdminSchedule({ locale }: { locale: Locale }) {
             {t(locale, "dailyAssignmentSheet")}
           </Button>
 
+          {viewOnly ? null : (
           <Button
             variant="primary"
             size="sm"
@@ -174,6 +175,7 @@ export function AdminSchedule({ locale }: { locale: Locale }) {
             {t(locale, "publishPlan")}
             {dailyData && dailyData.draftCount > 0 ? ` (${dailyData.draftCount})` : ""}
           </Button>
+          )}
         </div>
       </div>
 
@@ -258,7 +260,7 @@ export function AdminSchedule({ locale }: { locale: Locale }) {
       {planQuery.isLoading ? (
         <Skeleton className="h-96" />
       ) : viewMode === "board" ? (
-        <DailyBoard locale={locale} date={selectedDate} sites={sites} workers={availableWorkers} onRefresh={refreshAll} />
+        <DailyBoard locale={locale} date={selectedDate} sites={sites} workers={availableWorkers} onRefresh={refreshAll} viewOnly={viewOnly} />
       ) : viewMode === "site" ? (
         <SitePlannerView
           locale={locale}
@@ -268,6 +270,7 @@ export function AdminSchedule({ locale }: { locale: Locale }) {
           availableWorkers={availableWorkers}
           onSelectSite={(id) => setSelectedSiteId(id)}
           onRefresh={refreshAll}
+          viewOnly={viewOnly}
         />
       ) : viewMode === "overview" ? (
         <DailyOverviewMatrix
@@ -282,7 +285,7 @@ export function AdminSchedule({ locale }: { locale: Locale }) {
           onRefresh={refreshAll}
         />
       ) : (
-        <CalendarMonthView locale={locale} initialDate={selectedDate} onDone={refreshAll} />
+        <CalendarMonthView locale={locale} initialDate={selectedDate} onDone={refreshAll} viewOnly={viewOnly} />
       )}
 
       {/* 5. Modals */}
@@ -322,6 +325,7 @@ function SitePlannerView({
   availableWorkers,
   onSelectSite,
   onRefresh,
+  viewOnly,
 }: {
   locale: Locale;
   date: string;
@@ -330,6 +334,7 @@ function SitePlannerView({
   availableWorkers: AvailableWorker[];
   onSelectSite: (id: number) => void;
   onRefresh: () => void;
+  viewOnly: boolean;
 }) {
   const [siteSearch, setSiteSearch] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
@@ -446,6 +451,7 @@ function SitePlannerView({
           site={activeSite}
           availableWorkers={availableWorkers}
           onRefresh={onRefresh}
+          viewOnly={viewOnly}
         />
       ) : (
         <Panel className="flex flex-col items-center justify-center p-12 text-center">
@@ -467,12 +473,14 @@ function SiteAssignmentHub({
   site,
   availableWorkers,
   onRefresh,
+  viewOnly,
 }: {
   locale: Locale;
   date: string;
   site: SiteAssignmentGroup;
   availableWorkers: AvailableWorker[];
   onRefresh: () => void;
+  viewOnly: boolean;
 }) {
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [commonTask, setCommonTask] = useState("");
@@ -642,6 +650,7 @@ function SiteAssignmentHub({
                       ) : null}
                     </div>
 
+                    {viewOnly ? null : (
                     <Button
                       variant="danger"
                       size="sm"
@@ -651,6 +660,7 @@ function SiteAssignmentHub({
                       <Trash2 className="size-3.5" />
                       <span className="sr-only sm:not-sr-only sm:ml-1">{t(locale, "remove")}</span>
                     </Button>
+                    )}
                   </div>
                 </li>
               ))}
@@ -659,7 +669,7 @@ function SiteAssignmentHub({
         </div>
       </div>
 
-      {/* Right: Available Workforce Pool & Bulk Assignment Form */}
+      {viewOnly ? null : (
       <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 shadow-xs">
         <div>
           <h3 className="font-display text-base font-semibold text-fg">
@@ -852,6 +862,7 @@ function SiteAssignmentHub({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }
@@ -983,10 +994,12 @@ function CalendarMonthView({
   locale,
   initialDate,
   onDone,
+  viewOnly,
 }: {
   locale: Locale;
   initialDate: string;
   onDone: () => void;
+  viewOnly: boolean;
 }) {
   const today = cairoDate();
   const [cursor, setCursor] = useState(() => new Date(`${initialDate}T12:00:00`));
@@ -1074,6 +1087,7 @@ function CalendarMonthView({
                     <p className="text-xs text-muted">{row.site_name}</p>
                     {row.task ? <p className="mt-1 text-xs text-fg">{row.task}</p> : null}
                   </div>
+                  {viewOnly ? null : (
                   <Button
                     variant="danger"
                     size="sm"
@@ -1085,6 +1099,7 @@ function CalendarMonthView({
                   >
                     {t(locale, "remove")}
                   </Button>
+                  )}
                 </li>
               ))}
             </ul>

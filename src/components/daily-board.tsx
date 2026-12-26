@@ -28,12 +28,14 @@ export function DailyBoard({
   sites,
   workers,
   onRefresh,
+  viewOnly = false,
 }: {
   locale: Locale;
   date: string;
   sites: SiteAssignmentGroup[];
   workers: AvailableWorker[];
   onRefresh: () => void;
+  viewOnly?: boolean;
 }) {
   const ar = locale === "ar";
   const [addTo, setAddTo] = useState<number | null>(null);
@@ -105,6 +107,7 @@ export function DailyBoard({
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
+        {viewOnly ? null : (
         <select
           className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm"
           value={newSite}
@@ -122,6 +125,7 @@ export function DailyBoard({
               </option>
             ))}
         </select>
+        )}
         <Button variant="outline" size="sm" className="h-10" onClick={copy}>
           {ar ? "نسخ للواتساب" : "Copy for WhatsApp"}
         </Button>
@@ -154,6 +158,7 @@ export function DailyBoard({
                 aria-label={ar ? "الأولوية" : "Priority"}
                 className="h-8 justify-self-start rounded-md border border-line bg-elevated px-2 text-xs"
                 value={s.priority}
+                disabled={viewOnly}
                 onChange={(e) => priority.mutate({ siteId: s.site_id, priority: e.target.value })}
               >
                 {PRIORITIES.map((p) => (
@@ -166,6 +171,7 @@ export function DailyBoard({
                 {s.assignments.map((a) => (
                   <li key={a.id} className="inline-flex items-center gap-1 rounded-full bg-elevated py-1 pe-1 ps-3 text-xs">
                     {a.full_name}
+                    {viewOnly ? null : (
                     <button
                       type="button"
                       className="rounded-full p-1 text-muted hover:text-bad"
@@ -178,6 +184,7 @@ export function DailyBoard({
                     >
                       <X className="size-3" />
                     </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -223,7 +230,7 @@ export function DailyBoard({
                     </Button>
                   </div>
                 </div>
-              ) : (
+              ) : viewOnly ? null : (
                 <Button size="sm" variant="outline" onClick={() => open(s.site_id)}>
                   {ar ? "أضف أشخاصًا" : "Add people"}
                 </Button>
