@@ -1,0 +1,143 @@
+.wk-jobs,
+.wk-task-space {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wk-jobs button,
+.wk-task-space button {
+  min-height: 44px;
+}
+.wk-leave,
+.wk-action,
+.wk-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--wk-action);
+}
+.wk-leave {
+  padding-inline: 16px;
+  border-radius: 24px;
+  background: var(--wk-action-soft);
+}
+.wk-pages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 8px;
+  border-bottom: 1px solid var(--wk-border);
+}
+.wk-pages button {
+  min-height: 48px;
+  border-bottom: 2px solid transparent;
+  color: var(--wk-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.wk-pages [aria-pressed="true"] {
+  border-color: var(--wk-action);
+  color: var(--wk-action);
+}
+.wk-group {
+  margin: 20px 0 10px;
+  color: var(--wk-secondary);
+}
+.wk-assignment,
+.wk-order {
+  background: var(--wk-surface);
+  border: 1px solid var(--wk-border);
+  border-radius: 16px;
+  padding: 16px 16px 6px;
+  margin-bottom: 12px;
+}
+.wk-assignment:not(:has(button)) {
+  padding-bottom: 16px;
+}
+.wk-action {
+  width: 100%;
+  margin-top: 12px;
+  border-top: 1px solid var(--wk-border);
+  padding-top: 4px;
+}
+.ops .wk-site-choice {
+  position: relative;
+  display: block;
+}
+.wk-site-choice svg {
+  position: absolute;
+  inset-inline-start: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--wk-action);
+}
+.ops .wk-site-choice select {
+  width: 100%;
+  padding-inline-start: 44px;
+  min-height: 48px;
+  font-size: 16px;
+  font-weight: 600;
+  background-color: var(--wk-surface);
+  color: var(--wk-ink);
+}
+.wk-tools,
+.wk-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 10px 0;
+}
+.wk-tools button,
+.wk-filters button {
+  min-width: 44px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--wk-secondary);
+  font-weight: 600;
+}
+.wk-tools button {
+  flex: 1 1 28%;
+}
+.wk-filters button:last-child {
+  display: grid;
+  place-items: center;
+}
+.wk-tools [aria-pressed="true"],
+.wk-filters [aria-pressed="true"],
+.wk-order .wk-state {
+  background: var(--wk-action-soft);
+  color: var(--wk-action);
+}
+.wk-order .wk-state {
+  border-radius: 20px;
+  padding: 5px 10px;
+  font-weight: 600;
+}
+.wk-order .wk-blocked {
+  color: var(--wk-warn);
+  background: var(--wk-warn-soft);
+}
+.wk-order .wk-done {
+  color: var(--wk-ok);
+  background: var(--wk-ok-soft);
+}
+.wk-board {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: min(86%, 19rem);
+  gap: 12px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+.wk-board section {
+  min-width: 0;
+  scroll-snap-align: start;
+}
+.wk-task-space .ops-panel {
+  background: var(--wk-surface);
+  border-color: var(--wk-border);
+  border-radius: 16px;
+}

@@ -1,6 +1,6 @@
 # FieldOps project handoff
 
-The approved sign-in is implemented. Worker Phase 2A is discovery only. Start with the [worker report](../artifacts/worker-before-redesign/discovery.md) and the [project instructions](../AGENTS.md). The [interactive gallery](../artifacts/worker-before-redesign/index.html) opens locally after checkout. The links below work directly on GitHub.
+The approved sign-in is implemented. The local worker branch includes [attendance reliability and Phase 2B Tasks](worker-reliability.md). Phase 2A captures remain the pre-redesign baseline. Start with the [worker report](../artifacts/worker-before-redesign/discovery.md) and the [project instructions](../AGENTS.md). The [interactive gallery](../artifacts/worker-before-redesign/index.html) opens locally after checkout. The links below work directly on GitHub.
 
 ## Project notes
 

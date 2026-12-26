@@ -12,6 +12,13 @@ function plan(d: number, r: number, a: number, extra: Partial<Parameters<typeof 
 }
 
 describe("planPunch", () => {
+  it("distinguishes contained, overlapping and outside readings at a 2,500 m site", () => {
+    assert.equal(plan(1000, 2500, 800).mode, "direct");
+    assert.equal(plan(1700, 2500, 800).mode, "direct");
+    assert.equal(plan(2200, 2500, 800).mode, "pending");
+    assert.equal(plan(3301, 2500, 800).mode, "blocked");
+    assert.equal(plan(2200, 2500, 800, { isCheckedIn: true }).mode, "direct");
+  });
   it("good fix checks in directly", () => assert.equal(plan(10, 500, 8).mode, "direct"));
   it("approximate fix touching the site is pending", () => assert.equal(plan(0, 500, 2000).mode, "pending"));
   it("submits ordinary overlapping indoor fixes within the tenant limit directly", () => {

@@ -26,3 +26,11 @@ Track review requests per 100 attempts by accuracy band, site radius, distance a
 ## Local verification
 
 Node 24.19, synthetic PGlite and Edge at 390 × 844. The 292 application tests passed, including the newly wired worker suites. Type checking and the local production build passed. The Windows build used a temporary launcher for Vite and skipped migrations. Lint reported five warnings and zero errors. Browser fixtures exercised indoor check-in, approval pending during refresh, Arabic RTL, outside-site guidance, offline save and draft preservation after reconnect and assignment removal. The draft remained blocked until the worker explicitly moved it. Physical devices, real GPS and production records were not tested.
+
+## Phase 2B worker Tasks
+
+Workers can filter work orders by due or completed, switch to a status board, open the existing update form, and jump from a current assignment to its site. Due includes overdue and due today by the server's Cairo date. Site tools groups the overview, quantities, blockers, team and evidence. Leave opens from the Tasks header.
+
+A site radius of 2,500 m describes a 5 km diameter. Under the default accuracy limit, a GPS reading with an 800 m uncertainty radius passes the location check through 1,700 m from the center. At 2,200 m it requires review for check-in. At 3,301 m it is fully outside. Active checkout retains its poor-fix exception. These are regression tests of existing behavior. No attendance policy, tenant permissions or payroll rules changed in this phase.
+
+Local checks used Node 24.19 and synthetic data. All 295 application tests passed. The build used the temporary Windows Vite launcher with migrations skipped. Edge with mocked responses covered English and Arabic, light and dark, 320 and 390 px widths, filters, board, opening the update and leave forms, assignment navigation and all five site tools. Switching sites while checked in preserved the original checkout target. No live submissions, physical devices or production records were tested.

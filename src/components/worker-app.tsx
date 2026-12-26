@@ -1,6 +1,7 @@
 import { Workspace } from "./operations";
 import { compressImage } from "@/lib/compress-image";
-import { Clock, Info, MapPin, Palmtree, Phone } from "lucide-react";
+import { Assignments, TaskHeader, type TaskPage } from "./worker/task-space";
+import { Clock, Palmtree } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -12,7 +13,6 @@ import { type Locale, t } from "@/lib/i18n";
 import { useAttendanceQueue } from "@/lib/use-attendance-queue";
 import {
   refreshHome,
-  loadAssignments,
   loadHistory,
   loadNotifications,
   loadReports,
@@ -102,6 +102,12 @@ export function WorkerApp({
   const queue = useAttendanceQueue(home, locale, onHome);
   const gps = useGpsAcquisition();
   const [tab, setTab] = useState<Tab>("home");
+  const [taskPage, setTaskPage] = useState<TaskPage>("orders");
+  function navigateTo(next: Tab) {
+    if (next === "jobs") setTaskPage("orders");
+    setTab(next);
+    if (!embedded) window.scrollTo(0, 0);
+  }
 
   const client = useQueryClient();
   // Queue recovery owns home while an event is unsettled. Discard late reads
@@ -288,7 +294,16 @@ export function WorkerApp({
             />
           </>
         ) : null}
-        <div hidden={tab === "me"}>
+        {tab === "jobs" && <>
+          <TaskHeader page={taskPage} choose={setTaskPage} locale={locale} leave={<LeavePanel locale={locale} />} />
+          {taskPage === "assignments" && <Assignments locale={locale}
+            allowed={home.sites.map((s) => s.id)}
+            select={(id) => {
+              handleWorkspaceSiteChange(id);
+              navigateTo("jobs");
+            }} />}
+        </>}
+        <div hidden={tab === "me" || (tab === "jobs" && taskPage === "assignments")}>
           <Workspace
             key={ownerKey}
             locale={locale}
@@ -301,8 +316,8 @@ export function WorkerApp({
             todayAssignments={siteCtx.selectedSiteAssignments}
             workSiteName={siteCtx.workSite?.name ?? null}
             today={tab === "home"}
-            view={tab === "jobs" ? "orders" : tab === "me" ? "orders" : tab}
-            jump={(k) => setTab(k as Tab)}
+            view={tab === "jobs" ? taskPage === "overview" ? "overview" : "orders" : tab === "me" ? "orders" : tab}
+            jump={(k) => navigateTo(k as Tab)}
           />
         </div>
         {tab === "home" ? (
@@ -313,7 +328,6 @@ export function WorkerApp({
             onSelectManualSite={handleSelectManualSite}
           />
         ) : null}
-        {tab==="jobs"&&<JobsTab locale={locale}/>}
         <div hidden={tab !== "reports"}>
           <details>
             <summary className="ops-link">{locale==="ar"?"تقارير ميدانية أخرى":"Other field reports"}</summary>
@@ -328,7 +342,7 @@ export function WorkerApp({
         </div>
         {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale}/></details></>}
       </main>
-      <WorkerNav tab={tab} locale={locale} embedded={embedded} onSelect={setTab} />
+      <WorkerNav tab={tab} locale={locale} embedded={embedded} onSelect={navigateTo} />
     </div>
   );
 }
@@ -950,90 +964,21 @@ function HistoryTab({ locale }: { locale: Locale }) {
   );
 }
 
-function JobsTab({ locale }: { locale: Locale }) {
-  const q = useQuery({
-    queryKey: ["htn-jobs"],
-    queryFn: () => loadAssignments(),
-  });
-  const rows = q.data?.rows ?? [];
-  const mates = q.data?.teammates ?? [];
-  return (
-    <div className="grid gap-4">
-      <LeavePanel locale={locale} />
-      {q.isLoading ? <Skeleton className="h-32" /> : null}
-      {!q.isLoading && !rows.length ? <Empty>{t(locale, "noJobs")}</Empty> : null}
-      <ul className="grid gap-3">
-        {rows.map((row) => (
-          <li key={row.id} className="rounded-xl border border-line bg-surface p-4 shadow-xs">
-            <div className="flex items-start justify-between gap-2">
-              <p className="flex items-center gap-2 font-display text-base font-semibold">
-                <MapPin className="size-4 text-accent" />
-                {row.site_name}
-              </p>
-              <span className="font-mono text-xs text-muted">
-                {row.start_date} → {row.end_date}
-              </span>
-            </div>
-            {row.task ? (
-              <div className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-elevated px-2.5 py-1 text-xs font-medium text-fg">
-                <span className="text-muted">{t(locale, "task")}:</span>
-                <span>{row.task}</span>
-              </div>
-            ) : null}
-            {row.notes ? (
-              <div className="mt-2.5 rounded-lg border border-line bg-elevated/60 p-2.5 text-xs text-muted">
-                <p className="font-medium text-fg flex items-center gap-1 mb-1">
-                  <Info className="size-3.5 text-accent" />
-                  {t(locale, "instructions")}
-                </p>
-                <p className="leading-relaxed">{row.notes}</p>
-              </div>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-      <Panel>
-        <Kicker>{t(locale, "teamMembers")}</Kicker>
-        {mates.length === 0 ? (
-          <p className="text-sm text-muted">{t(locale, "noTeammates")}</p>
-        ) : (
-          <ul className="grid gap-2 text-sm mt-1">
-            {mates.map((m) => (
-              <li
-                key={`${m.full_name}-${m.site_name}`}
-                className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2"
-              >
-                <div>
-                  <p className="font-medium text-fg">{m.full_name}</p>
-                  <p className="text-xs text-muted">
-                    {m.title || "Technician"} · {m.site_name}
-                    {m.task ? ` · ${m.task}` : ""}
-                  </p>
-                </div>
-                {m.phone ? (
-                  <a
-                    href={`tel:${m.phone}`}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-elevated text-accent hover:bg-line"
-                    title={m.phone}
-                  >
-                    <Phone className="size-3.5" />
-                  </a>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
-    </div>
-  );
-}
-
 function LeavePanel({ locale }: { locale: Locale }) {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo" }).format(new Date());
   const [kind, setKind] = useState("annual");
   const [start, setStart] = useState(today);
   const [end, setEnd] = useState(today);
   const [reason, setReason] = useState("");
+  const ar = locale === "ar";
+  const leaveLabels: Record<string, string> = {
+    annual: t(locale, "annual"), sick: t(locale, "sick"),
+    day_off: t(locale, "dayOff"), emergency: t(locale, "emergency"),
+    pending: ar ? "قيد المراجعة" : "Pending",
+    approved: ar ? "مقبول" : "Approved",
+    rejected: ar ? "مرفوض" : "Rejected",
+    cancelled: ar ? "ملغى" : "Cancelled",
+  };
   const q = useQuery({ queryKey: ["htn-my-leave"], queryFn: () => myLeave() });
   const send = useMutation({
     mutationFn: () => requestLeave({ data: { kind, startDate: start, endDate: end, reason } }),
@@ -1045,15 +990,14 @@ function LeavePanel({ locale }: { locale: Locale }) {
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
   return (
-    <Panel>
-      <Kicker>{t(locale, "leave")}</Kicker>
+    <div className="py-3">
       {q.data?.onLeave ? (
         <p className="mb-3 rounded-lg bg-warn/15 px-3 py-2 text-sm text-warn">{t(locale, "onLeaveToday")}</p>
       ) : null}
       <div className="grid gap-2">
         <select
           className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
-          value={kind}
+          aria-label={t(locale,"leave")} value={kind}
           onChange={(e) => setKind(e.target.value)}
         >
           <option value="annual">{t(locale, "annual")}</option>
@@ -1062,11 +1006,12 @@ function LeavePanel({ locale }: { locale: Locale }) {
           <option value="emergency">{t(locale, "emergency")}</option>
         </select>
         <div className="grid grid-cols-2 gap-2">
-          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" type="date" value={start} onChange={(e) => setStart(e.target.value)} />
-          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" aria-label={locale==="ar"?"من تاريخ":"Start date"} type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" aria-label={locale==="ar"?"إلى تاريخ":"End date"} type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
         </div>
         <input
           className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
+          aria-label={t(locale, "leaveReason")}
           placeholder={t(locale, "leaveReason")}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
@@ -1080,13 +1025,13 @@ function LeavePanel({ locale }: { locale: Locale }) {
         {(q.data?.rows ?? []).slice(0, 6).map((row) => (
           <li key={row.id} className="flex items-center justify-between font-mono text-xs text-muted">
             <span>
-              {row.kind} · {row.start_date} → {row.end_date}
+              {leaveLabels[row.kind] ?? row.kind} · <bdi dir="ltr">{row.start_date} – {row.end_date}</bdi>
             </span>
-            <span className="text-faint">{row.status}</span>
+            <span className="text-muted">{leaveLabels[row.status] ?? row.status}</span>
           </li>
         ))}
       </ul>
-    </Panel>
+    </div>
   );
 }
 

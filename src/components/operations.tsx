@@ -1,3 +1,4 @@
+import { WorkOrders } from "./worker/task-space";
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -832,6 +833,7 @@ export function Workspace({
     d = q.data,
     l = label(locale),
     ar = locale === "ar";
+  const workerTasks = mobile && !today && (view === "orders" || view === "overview");
   const [site, choose] = useState(selectedSiteId ?? initial),
     [tab, set] = useState(view),
     [editor, edit] = useState<Editor>(),
@@ -850,6 +852,7 @@ export function Workspace({
   // Sync active tab when parent view changes without destructively remounting Workspace.
   useEffect(() => {
     set(view);
+    read(undefined);
     all(false);
   }, [view]);
 
@@ -1392,13 +1395,19 @@ export function Workspace({
           expenses: expenses.filter((x) => x.status === "submitted"),
         }).map(([k, v]) => (
           <article key={k}>
-            <button className="ops-link w-full justify-between" onClick={() => set(k)}>
+            <button className="ops-link w-full justify-between" onClick={() => mobile && (k === "reports" || k === "expenses" || k === "orders") ? jump?.(k === "orders" ? "jobs" : k) : set(k)}>
               {l(k)}
               <span>{v.length} ↗</span>
             </button>
           </article>
         ))}
       </>
+    );
+  else if (tab === "orders" && workerTasks && !d.admin)
+    content = (
+      <WorkOrders key={s.id} locale={locale} orders={orders} today={d.today} label={l}
+        edit={(x) => start("task", x)} evidence={(x) => photos.filter((p) => p.task_id === x.id)
+          .map((p) => <Photo key={p.id} id={p.id} ar={ar} />)} />
     );
   else if (tab === "orders")
     content = (
@@ -1525,8 +1534,28 @@ export function Workspace({
       </>
     );
   return (
-    <div className="ops my-3">
-      {!today && (
+    <div className={workerTasks ? "ops wk-task-space my-3" : "ops my-3"}>
+      {workerTasks && s && (
+        <>
+          <label className="wk-site-choice">
+            <Building2 size={19} aria-hidden />
+            <span className="sr-only">{l("site")}</span>
+            <select value={s.id} onChange={(e) => handleChooseSite(Number(e.target.value))}>
+              {d.sites.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          </label>
+          {view === "overview" && (
+            <div className="wk-tools" role="group" aria-label={t(locale,"workspace")}>
+              {["overview","items","blocks","team","photos"].map((k) => (
+                <button key={k} aria-pressed={tab === k} onClick={() => set(k)}>
+                  {l(k)}{k === "blocks" ? " · " + blocks.filter((x) => x.status !== "resolved").length : ""}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {!today && !workerTasks && (
         <>
           <div className="ops-row">
             <h1>{mobile ? l(tab) : ar ? "مساحة الموقع" : "Site workspace"}</h1>
@@ -1571,7 +1600,7 @@ export function Workspace({
       )}
       {(q.isError || q.isPaused) && <Load q={q} locale={locale} />}
       {!s && <small>{ar ? "لا توجد مواقع نشطة متاحة" : "No active sites available"}</small>}
-      <section className="ops-list ops-panel">{content}</section>
+      <section className={workerTasks && tab === "orders" && !d.admin ? "min-w-0" : "ops-list ops-panel"}>{content}</section>
       {editor && (
         <Form
           editor={editor}
