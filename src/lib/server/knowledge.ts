@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
-import { getSql, type Sql } from "@/lib/db";
+import { getSql, withTransaction, type Sql } from "@/lib/db";
 import { cairoDate } from "@/lib/geo";
 import { requireActor, type Actor } from "./tenant";
 import { canSeeAll } from "./types";
@@ -32,10 +32,33 @@ function clip(value: string | undefined, max: number) {
   return (value ?? "").trim().slice(0, max);
 }
 
+async function lockManual(sql: Sql, tenantId: number, manualId: number) {
+  const [manual] = await sql<{ id: number }>`
+    select id from manuals where tenant_id = ${tenantId} and id = ${manualId} for update`;
+  if (!manual) throw new Error("MANUAL_NOT_FOUND");
+  return manual;
+}
+
+async function currentApproved(sql: Sql, tenantId: number, manualId: number) {
+  const [row] = await sql<{ id: number; revision: number }>`
+    select id, revision from manual_revisions
+    where tenant_id = ${tenantId} and manual_id = ${manualId}
+      and approved = true and superseded_by is null`;
+  return row ?? null;
+}
+
 async function supersedeCurrent(sql: Sql, tenantId: number, manualId: number, revisionId: number) {
   await sql`update manual_revisions set superseded_by = ${revisionId}
     where tenant_id = ${tenantId} and manual_id = ${manualId}
       and approved = true and superseded_by is null and id <> ${revisionId}`;
+}
+
+async function assertCurrentApprovedCount(sql: Sql, tenantId: number, manualId: number) {
+  const rows = await sql<{ n: number }>`
+    select count(*)::int as n from manual_revisions
+    where tenant_id = ${tenantId} and manual_id = ${manualId}
+      and approved = true and superseded_by is null`;
+  if ((rows[0]?.n ?? 0) > 1) throw new Error("MANUAL_CURRENT_CONFLICT");
 }
 
 export const createManual = createServerFn({ method: "POST" })
@@ -77,26 +100,31 @@ export const addManualRevision = createServerFn({ method: "POST" })
     if (!(await canReview(sql, actor))) throw new Error("FORBIDDEN");
     const body = data.body.trim();
     if (!body) throw new Error("INVALID_NAME");
-    const [manual] = await sql<{ id: number }>`
-      select id from manuals where tenant_id = ${actor.tenantId} and id = ${data.manualId}`;
-    if (!manual) throw new Error("MANUAL_NOT_FOUND");
-    const [latest] = await sql<{ revision: number }>`
-      select coalesce(max(revision), 0)::int as revision from manual_revisions
-      where tenant_id = ${actor.tenantId} and manual_id = ${data.manualId}`;
-    const revision = (latest?.revision ?? 0) + 1;
-    const approved = data.approve === true;
-    const [row] = await sql<{ id: number }>`
-      insert into manual_revisions (
-        tenant_id, manual_id, revision, firmware_or_software, section, page_ref, source_file, body, approved, created_by
-      )
-      values (
-        ${actor.tenantId}, ${data.manualId}, ${revision}, ${clip(data.firmware, 80)}, ${clip(data.section, 80)},
-        ${clip(data.pageRef, 40)}, ${clip(data.sourceFile, 160)}, ${body}, ${approved}, ${actor.userId}
-      )
-      returning id`;
-    if (approved) await supersedeCurrent(sql, actor.tenantId, data.manualId, row.id);
-    await writeAudit(sql, actor.tenantId, actor.userId, "manual_revision", "manual", String(data.manualId), "allowed", String(revision));
-    return { id: row.id, revision };
+    return withTransaction(async (tx) => {
+      await lockManual(tx, actor.tenantId, data.manualId);
+      const [latest] = await tx<{ revision: number }>`
+        select coalesce(max(revision), 0)::int as revision from manual_revisions
+        where tenant_id = ${actor.tenantId} and manual_id = ${data.manualId}`;
+      const revision = (latest?.revision ?? 0) + 1;
+      const approveNow = data.approve === true;
+      const [row] = await tx<{ id: number }>`
+        insert into manual_revisions (
+          tenant_id, manual_id, revision, firmware_or_software, section, page_ref, source_file, body, approved, created_by
+        )
+        values (
+          ${actor.tenantId}, ${data.manualId}, ${revision}, ${clip(data.firmware, 80)}, ${clip(data.section, 80)},
+          ${clip(data.pageRef, 40)}, ${clip(data.sourceFile, 160)}, ${body}, ${false}, ${actor.userId}
+        )
+        returning id`;
+      if (approveNow) {
+        await supersedeCurrent(tx, actor.tenantId, data.manualId, row.id);
+        await tx`update manual_revisions set approved = true
+          where tenant_id = ${actor.tenantId} and id = ${row.id}`;
+      }
+      await writeAudit(tx, actor.tenantId, actor.userId, "manual_revision", "manual", String(data.manualId), "allowed", String(revision));
+      await assertCurrentApprovedCount(tx, actor.tenantId, data.manualId);
+      return { id: row.id, revision };
+    });
   });
 
 export const approveManualRevision = createServerFn({ method: "POST" })
@@ -105,17 +133,35 @@ export const approveManualRevision = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { sql, actor } = await knowledgeActor(context.userId);
     if (!(await canReview(sql, actor))) throw new Error("FORBIDDEN");
-    const [row] = await sql<{ id: number; manual_id: number; approved: boolean }>`
-      select id, manual_id, approved from manual_revisions
-      where tenant_id = ${actor.tenantId} and id = ${data.revisionId}`;
-    if (!row) throw new Error("NOT_FOUND");
-    if (!row.approved) {
-      await sql`update manual_revisions set approved = true
-        where tenant_id = ${actor.tenantId} and id = ${row.id}`;
-    }
-    await supersedeCurrent(sql, actor.tenantId, row.manual_id, row.id);
-    await writeAudit(sql, actor.tenantId, actor.userId, "manual_approve", "manual_revision", String(row.id), "allowed", "");
-    return { ok: true };
+    return withTransaction(async (tx) => {
+      const [found] = await tx<{ id: number; manual_id: number }>`
+        select id, manual_id from manual_revisions
+        where tenant_id = ${actor.tenantId} and id = ${data.revisionId}`;
+      if (!found) throw new Error("NOT_FOUND");
+      await lockManual(tx, actor.tenantId, found.manual_id);
+      const [row] = await tx<{
+        id: number;
+        manual_id: number;
+        revision: number;
+        approved: boolean;
+        superseded_by: number | null;
+      }>`select id, manual_id, revision, approved, superseded_by from manual_revisions
+        where tenant_id = ${actor.tenantId} and id = ${data.revisionId} for update`;
+      if (!row) throw new Error("NOT_FOUND");
+      const current = await currentApproved(tx, actor.tenantId, row.manual_id);
+      if (row.superseded_by || (current && current.revision > row.revision)) {
+        throw new Error("OBSOLETE_DRAFT");
+      }
+      if (row.approved && current?.id === row.id) return { ok: true, reused: true };
+      await supersedeCurrent(tx, actor.tenantId, row.manual_id, row.id);
+      if (!row.approved) {
+        await tx`update manual_revisions set approved = true
+          where tenant_id = ${actor.tenantId} and id = ${row.id}`;
+      }
+      await writeAudit(tx, actor.tenantId, actor.userId, "manual_approve", "manual_revision", String(row.id), "allowed", "");
+      await assertCurrentApprovedCount(tx, actor.tenantId, row.manual_id);
+      return { ok: true, reused: false };
+    });
   });
 
 export const listManuals = createServerFn({ method: "GET" })
