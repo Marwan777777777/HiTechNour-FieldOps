@@ -358,4 +358,38 @@ test("platform review regressions across two tenants", async (t) => {
       where p.tenant_id=2 and n.kind='contract' and n.body like 'Withdrawn staffing ZX:%'`;
     assert.equal(foreign.length, 0);
   });
+
+  await t.test("Arabic sessions receive Arabic contract notifications", async () => {
+    await sql`update profiles set locale='ar' where user_id in ('htn_inst', 'htn_hr', 'htn_pre')`;
+    const created = await h.createContractCase("htn_pre", {
+      title: "Arabic notice ZX", siteId: 1, scope: "Install panels", commercialNote: "COMMERCIAL-SECRET-ZX",
+    });
+    await h.submitContractCase("htn_pre", { caseId: created.id });
+    const inst = await sql`select title, body from notifications
+      where user_id='htn_inst' and kind='contract' and body='Arabic notice ZX'`;
+    assert.equal(inst.length >= 1, true);
+    assert.equal(inst.at(-1).title, "طُلبت مراجعة فنية");
+    await h.reviewContractCase("htn_inst", {
+      caseId: created.id, decision: "accepted", expectedRevision: 1, expectedStatus: "submitted",
+    });
+    const accepted = await sql`select title, body from notifications
+      where user_id='htn_pre' and kind='contract' and body='Arabic notice ZX'`;
+    assert.equal(accepted.some((n) => n.title === "قُبلت المراجعة الفنية"), true);
+    await h.requestStaffing("htn_pre", {
+      caseId: created.id, startsOn: today, endsOn: today, headcount: 2, skills: "panels",
+    });
+    const hr = await sql`select title, body from notifications
+      where user_id='htn_hr' and kind='contract' and body like 'Arabic notice ZX:%'`;
+    assert.equal(hr.length, 1);
+    assert.equal(hr[0].title, "طلب توظيف");
+    assert.equal(hr[0].body.includes("مطلوب، وليس تكليفاً مؤكداً"), true);
+    assert.equal(JSON.stringify(hr).includes("COMMERCIAL-SECRET-ZX"), false);
+    await h.reviseContractCase("htn_pre", {
+      caseId: created.id, scope: "Install panels revised", commercialNote: "COMMERCIAL-SECRET-ZX",
+    });
+    const withdrawn = await sql`select title, body from notifications
+      where user_id='htn_hr' and kind='contract' and body like 'Arabic notice ZX:%'`;
+    assert.equal(withdrawn.length, 1);
+    assert.equal(withdrawn[0].title, "سُحب طلب التوظيف");
+  });
 });

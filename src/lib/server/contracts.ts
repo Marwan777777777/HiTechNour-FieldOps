@@ -7,6 +7,7 @@ import { canSeeAll } from "./types";
 import { activeGrantHolders, hasGrant } from "./grants";
 import { requireModule, writeAudit } from "./platform";
 import { notifyAndPush } from "./notify";
+import { t, type Locale } from "@/lib/i18n";
 
 type Access = {
   commercial: boolean;
@@ -150,20 +151,62 @@ function allowlistedStatusCase(row: CaseRow): StatusCase {
   return projected;
 }
 
+function localeOf(value: string | null | undefined): Locale {
+  return value === "ar" ? "ar" : "en";
+}
+
+function staffingNoticeBody(locale: Locale, title: string, headcount: number) {
+  return `${title}: ${headcount} ${t(locale, "notifyStaffingBody")}`.slice(0, 240);
+}
+
+function staffingWithdrawnBody(locale: Locale, title: string) {
+  return `${title}: ${t(locale, "notifyStaffingWithdrawnBody")}`.slice(0, 240);
+}
+
+async function notifyContract(
+  sql: Sql,
+  tenantId: number,
+  userIds: string[],
+  kind: string,
+  render: (locale: Locale) => { title: string; body: string },
+) {
+  const unique = [...new Set(userIds.filter(Boolean))];
+  if (!unique.length) return;
+  const recipients = await sql<{ user_id: string; locale: string }>`
+    select user_id, locale from profiles
+    where tenant_id = ${tenantId} and user_id = any(${unique}::text[])`;
+  const grouped = new Map<Locale, string[]>();
+  for (const row of recipients) {
+    const locale = localeOf(row.locale);
+    grouped.set(locale, [...(grouped.get(locale) ?? []), row.user_id]);
+  }
+  for (const [locale, ids] of grouped) {
+    const payload = render(locale);
+    await notifyAndPush(sql, tenantId, ids, payload.title, payload.body, kind);
+  }
+}
+
 async function replaceStaffingNotifications(
   sql: Sql,
   tenantId: number,
   title: string,
   headcount: number,
 ) {
-  await sql`update notifications n
-    set title = 'Staffing request withdrawn',
-        body = ${`${title}: The staffing request is no longer current.`.slice(0, 240)},
-        read = false
-    from profiles p
-    where n.user_id = p.user_id and p.tenant_id = ${tenantId} and n.kind = 'contract'
-      and n.title = 'Staffing request'
-      and n.body = ${`${title}: ${headcount} requested, not a confirmed assignment`.slice(0, 240)}`;
+  const recipients = await sql<{ id: number; locale: string }>`
+    select n.id, p.locale
+    from notifications n
+    join profiles p on p.user_id = n.user_id
+    where p.tenant_id = ${tenantId} and n.kind = 'contract'
+      and n.title in (${t("en", "notifyStaffingRequest")}, ${t("ar", "notifyStaffingRequest")})
+      and n.body in (${staffingNoticeBody("en", title, headcount)}, ${staffingNoticeBody("ar", title, headcount)})`;
+  for (const row of recipients) {
+    const locale = localeOf(row.locale);
+    await sql`update notifications
+      set title = ${t(locale, "notifyStaffingWithdrawn")},
+          body = ${staffingWithdrawnBody(locale, title)},
+          read = false
+      where id = ${row.id}`;
+  }
 }
 
 async function requireSite(sql: Sql, tenantId: number, siteId: number | null | undefined) {
@@ -317,7 +360,10 @@ export const submitContractCase = createServerFn({ method: "POST" })
         where tenant_id = ${actor.tenantId} and id = ${row.id}`;
       await writeAudit(tx, actor.tenantId, actor.userId, "contract_submit", "contract_case", String(row.id), "allowed", "");
       const recipients = (await activeGrantHolders(tx, actor.tenantId, "contract_installation")).filter((id) => id !== actor.userId);
-      await notifyAndPush(tx, actor.tenantId, recipients, "Technical review requested", row.title, "contract");
+      await notifyContract(tx, actor.tenantId, recipients, "contract", (locale) => ({
+        title: t(locale, "notifyReviewRequested"),
+        body: row.title,
+      }));
       return { ok: true };
     });
   });
@@ -372,14 +418,10 @@ export const reviewContractCase = createServerFn({ method: "POST" })
       await tx`update contract_cases set status = ${data.decision === "accepted" ? "accepted" : "returned"}
         where tenant_id = ${actor.tenantId} and id = ${row.id}`;
       await writeAudit(tx, actor.tenantId, actor.userId, "contract_review", "contract_case", String(row.id), "allowed", data.decision);
-      await notifyAndPush(
-        tx,
-        actor.tenantId,
-        [row.created_by],
-        data.decision === "accepted" ? "Technical review accepted" : "Technical review returned",
-        data.decision === "accepted" ? row.title : `${row.title}: ${issues}`.slice(0, 240),
-        "contract",
-      );
+      await notifyContract(tx, actor.tenantId, [row.created_by], "contract", (locale) => ({
+        title: t(locale, data.decision === "accepted" ? "notifyReviewAccepted" : "notifyReviewReturned"),
+        body: data.decision === "accepted" ? row.title : `${row.title}: ${issues}`.slice(0, 240),
+      }));
       return { ok: true, reused: false };
     });
   });
@@ -461,14 +503,10 @@ export const requestStaffing = createServerFn({ method: "POST" })
         where tenant_id = ${actor.tenantId} and id = ${row.id}`;
       await writeAudit(tx, actor.tenantId, actor.userId, "staffing_request", "contract_case", String(row.id), "allowed", "");
       const recipients = (await activeGrantHolders(tx, actor.tenantId, "hr_staffing_read")).filter((id) => id !== actor.userId);
-      await notifyAndPush(
-        tx,
-        actor.tenantId,
-        recipients,
-        "Staffing request",
-        `${row.title}: ${data.headcount} requested, not a confirmed assignment`,
-        "contract",
-      );
+      await notifyContract(tx, actor.tenantId, recipients, "contract", (locale) => ({
+        title: t(locale, "notifyStaffingRequest"),
+        body: staffingNoticeBody(locale, row.title, data.headcount),
+      }));
       return { id: created.id, reused: false };
     });
   });
