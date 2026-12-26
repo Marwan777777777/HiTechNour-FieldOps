@@ -12,6 +12,18 @@ Extend the existing site operations test with a symmetric two-organization case.
 
 This task needs no schema change. It establishes a baseline for the highest-value working screens before introducing new permissions.
 
+### F01 local result
+
+The [workspace test](../../scripts/tenant-handlers.test.mjs) passed all seven scenarios on Node 22.24.0. Atlas and Delta each had an administrator, worker, published assignment, site, BOQ line, task, blocker, submitted report, expense and evidence. Both roles saw only their own organization. Positive writes changed only the intended quantity and revision. Foreign site, worker, task, quantity, blocker, report, expense and photo references were rejected. Inactive workers and suspended organizations lost read and write access. Each denial preserved the fixture rows, audit entries, notifications and captured push calls.
+
+Run the focused test with a clean environment.
+
+```sh
+node --experimental-strip-types --test --test-name-pattern=F01 scripts/tenant-handlers.test.mjs
+```
+
+The filter selects the temporary-table fixture. Other tests in the same file apply migrations to disposable databases. The F01 fixture uses in-memory PGlite, real middleware and workspace SQL, synthetic identity and mocked transport and push. It seeds audit attribution explicitly. It checks application authorization independently of production constraints and triggers. Browser sessions, infrastructure, the full migration-based suite and real delivery remain outside this run. Targeted ESLint passed. Runtime behavior was unchanged.
+
 ## F01.1 — Preserve employment and attendance records
 
 Before expanding administrative access, separately address the permanent deletion and forced attendance removal paths, including pending signup rejection. Verify suspension and reinstatement preserve payroll, attribution, evidence and recoverable offline work. See the [pilot and knowledge addendum](pilot-and-knowledge.md) for the access and recovery requirements.

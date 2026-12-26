@@ -7,6 +7,7 @@ import { compileFunction } from "node:vm";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import ExcelJS from "exceljs";
+import { PGlite } from "@electric-sql/pglite";
 import { setupTenants, toSql } from "./tenant-test-db.mjs";
 import { sendDailyReports } from "../src/lib/server/daily-report.ts";
 
@@ -48,7 +49,14 @@ function handlers(pg, sql) {
   const mocks = {
     "@tanstack/react-start": { createServerFn: chain, createMiddleware: chain },
     "auth/isolation.server": { assertSameSiteRequest() {} },
-    "auth/verify.server": { requireUserId: async (id) => id, UnauthorizedError: Error },
+    "auth/verify.server": {
+      requireUserId: async (id) => id,
+      UnauthorizedError: class UnauthorizedError extends Error {
+        constructor() {
+          super("Unauthorized");
+        }
+      },
+    },
     "server/push": { sendWebPush: async (...args) => pushes.push(args) },
     "better-auth/crypto": { hashPassword: async () => "synthetic" },
     db: { getSql: async () => sql, withTransaction: (fn) => pg.transaction((tx) => fn(toSql(tx))) },
@@ -429,3 +437,218 @@ test("site operations enforce assignments, manager permissions, revisions and sn
  assert.equal(after.reports[0].status,'approved')
  assert.equal((await h.operations('htn_admin')).reports.length,0)
 })
+
+// F01 exercises the actual SQL handlers without running migrations. These
+// temporary tables omit tenant triggers so the handlers must enforce scope.
+async function workspaceFixture(t) {
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  await pg.exec(`
+    create temporary table organizations (id int primary key, status text, max_gps_accuracy_m int);
+    create temporary table profiles (
+      user_id text primary key, tenant_id int, full_name text, role text, active boolean
+    );
+    create temporary table sites (
+      id int primary key, tenant_id int, name text, address text, active boolean, lat float8, lng float8,
+      client text, priority text, phase text, project_status text, target_date date
+    );
+    create temporary table assignments (
+      tenant_id int, user_id text, site_id int, status text, start_date date, end_date date
+    );
+    create temporary table checkins (
+      id serial primary key, tenant_id int, user_id text, site_id int, type text,
+      is_reversed boolean, actual_time timestamptz
+    );
+    create temporary table boq_items (
+      id serial primary key, tenant_id int, site_id int, description text, unit text,
+      ordered numeric, delivered numeric, installed numeric default 0, tested numeric default 0,
+      weight numeric, revision int default 1
+    );
+    create temporary table tasks (
+      id serial primary key, tenant_id int, site_id int, assignee_id text, title text,
+      zone text, description text, priority text, due_date date, created_by text,
+      status text default 'open', updated_at timestamptz, completed_at timestamptz, completion_notes text
+    );
+    create temporary table evidence_photos (
+      id serial primary key, tenant_id int, user_id text, purpose text, task_id int, report_id int,
+      site_id int, sha256 text, mime_type text, byte_size int, data_url text, lat float8, lng float8,
+      accuracy_meters float8, distance_to_site_meters float8, captured_at timestamptz,
+      client_meta jsonb, received_at timestamptz default now()
+    );
+    create temporary table expenses (
+      id serial primary key, tenant_id int, site_id int, user_id text, category text,
+      description text, amount_minor bigint, currency text default 'EGP', spent_on date,
+      receipt_photo_id int, client_event_id text, status text default 'submitted',
+      reviewed_by text, reviewed_at timestamptz, review_note text
+    );
+    create temporary table site_reports (
+      id serial primary key, tenant_id int, site_id int, user_id text, day date, version int,
+      status text, snapshot jsonb, photo_id int, reviewed_by text, reviewed_at timestamptz, feedback text
+    );
+    create temporary table site_blockers (
+      id serial primary key, tenant_id int, site_id int, user_id text, title text, description text,
+      category text, responsible text, priority text, raised_on date, expected date, affected text,
+      photo_id int, status text default 'open', resolution text
+    );
+    create temporary table activity_logs (
+      id serial primary key, tenant_id int, user_id text, kind text, detail text,
+      created_at timestamptz default now()
+    );
+    create temporary table notifications (id serial primary key, user_id text, title text, body text, kind text);
+
+    insert into organizations values (1, 'active', 150), (2, 'active', 150);
+    insert into profiles values
+      ('atlas_admin', 1, 'Atlas Admin', 'admin', true),
+      ('atlas_worker', 1, 'Atlas Engineer', 'employee', true),
+      ('delta_admin', 2, 'Delta Admin', 'admin', true),
+      ('delta_worker', 2, 'Delta Engineer', 'employee', true);
+    insert into sites (id, tenant_id, name, active, lat, lng) values
+      (101, 1, 'Atlas', true, 30.1, 31.1), (202, 2, 'Delta', true, 30.2, 31.2);
+    insert into assignments values
+      (1, 'atlas_worker', 101, 'published', current_date - 1, current_date + 1),
+      (2, 'delta_worker', 202, 'published', current_date - 1, current_date + 1);
+  `);
+  const sql = toSql(pg);
+  const h = handlers(pg, sql);
+  const companies = [
+    { tenant: 1, site: 101, name: "Atlas", admin: "atlas_admin", worker: "atlas_worker", amount: "17.25" },
+    { tenant: 2, site: 202, name: "Delta", admin: "delta_admin", worker: "delta_worker", amount: "42.50" },
+  ];
+  for (const company of companies) {
+    const { site, name, admin, worker, amount } = company;
+    const save = (owner, action, fields) => h.saveOperation(owner, { owner, action, site: String(site), ...fields });
+    const bytes = Buffer.concat([Buffer.from([255, 216, 255]), Buffer.from(name)]);
+    const photo = "data:image/jpeg;base64," + bytes.toString("base64");
+    await save(admin, "item", {
+      description: name + " cable", unit: "m", ordered: "10", delivered: "8", weight: "1",
+    });
+    await save(admin, "order", { assignee_id: worker, title: name + " inspection", priority: "normal" });
+    await save(worker, "block", { title: name + " access", category: "access", responsible: name, priority: "high" });
+    await save(worker, "expense", {
+      amount, category: "fuel", description: name + " fuel", event: randomUUID(), photo,
+    });
+    await save(worker, "report", { version: "0", status: "submitted", work: name + " installation", photo });
+    company.photo = photo;
+  }
+  // Reproduce the tenant attribution normally supplied by the audit trigger.
+  await sql`update activity_logs a set tenant_id = p.tenant_id from profiles p where a.user_id = p.user_id`;
+  for (const company of companies) company.records = await h.operations(company.admin);
+  return { sql, h, companies };
+}
+
+test("F01 workspace isolation with both organizations populated", async (t) => {
+  const { h, sql, companies } = await workspaceFixture(t);
+  const snapshot = async () => {
+    const tables = [
+      "organizations", "profiles", "sites", "assignments", "checkins", "boq_items", "tasks",
+      "site_blockers", "site_reports", "expenses", "evidence_photos", "activity_logs", "notifications",
+    ];
+    const rows = await Promise.all(
+      tables.map((table) => sql.query("select * from " + table + " order by 1, 2, 3", [])),
+    );
+    return { rows, pushes: [...h.pushes] };
+  };
+  const denied = async (call, reason) => {
+    const before = await snapshot();
+    await assert.rejects(call, reason);
+    assert.deepEqual(await snapshot(), before, "Denied request changed records, audit or delivery");
+  };
+
+  for (const local of companies) {
+    const foreign = companies.find((company) => company !== local);
+    const { admin, worker, name, site } = local;
+    const other = foreign.records;
+    const save = (owner, action, fields) =>
+      h.saveOperation(owner, { owner, action, site: String(site), ...fields });
+
+    await t.test(name + " reads only its own workspace and evidence", async () => {
+      for (const user of [admin, worker]) {
+        const view = await h.operations(user);
+        assert.equal(view.admin, user === admin);
+        assert.deepEqual(view.sites.map((s) => s.id), [site]);
+        assert.deepEqual(view.team.map((person) => person.user_id), [worker]);
+        assert.deepEqual(view.items.map((item) => item.description), [name + " cable"]);
+        assert.deepEqual(view.orders.map((task) => task.title), [name + " inspection"]);
+        assert.deepEqual(view.blocks.map((block) => block.title), [name + " access"]);
+        assert.deepEqual(view.reports.map((report) => report.snapshot.work), [name + " installation"]);
+        assert.deepEqual(view.reports[0].snapshot.team, view.team);
+        assert.deepEqual(view.reports[0].snapshot.items, view.items);
+        assert.deepEqual(view.reports[0].snapshot.issues, [name + " access"]);
+        assert.deepEqual(view.expenses.map((expense) => expense.amount), [Number(local.amount)]);
+        assert.equal(view.photos.length, 2);
+        assert.equal(view.activity.length, user === admin ? 5 : 0);
+        assert.ok(!JSON.stringify(view).toLowerCase().includes(foreign.name.toLowerCase()));
+        for (const photo of view.photos) assert.equal(await h.sitePhoto(user, photo.id), local.photo);
+        for (const photo of other.photos) await denied(() => h.sitePhoto(user, photo.id), /FORBIDDEN/);
+      }
+    });
+
+    await t.test(name + " rejects foreign sites, workers and record IDs without side effects", async () => {
+      await denied(() => save(admin, "project", {
+        site: String(foreign.site), phase: "installation", project_status: "in_progress", priority: "normal",
+      }), /FORBIDDEN/);
+      await denied(() => save(worker, "expense", {
+        site: String(foreign.site), amount: "1.00", category: "fuel", description: "Foreign site",
+        photo: local.photo, event: randomUUID(),
+      }), /FORBIDDEN/);
+      await denied(() => save(admin, "order", {
+        assignee_id: foreign.worker, title: "Foreign assignment", priority: "normal",
+      }), /STALE/);
+      await denied(() => save(worker, "task", {
+        owner: foreign.worker, id: String(local.records.orders[0].id), previous: "open", status: "done",
+      }), /FORBIDDEN/);
+      for (const user of [admin, worker]) {
+        await denied(() => save(user, "task", {
+          id: String(other.orders[0].id), previous: "open", status: "done", photo: local.photo,
+        }), /STALE/);
+        await denied(() => save(user, "quantity", {
+          id: String(other.items[0].id), revision: "1", installed: "4", tested: "1",
+          ...(user === admin && { ordered: "10", delivered: "8", weight: "1" }),
+        }), /STALE/);
+        await denied(() => save(user, "resolve", {
+          id: String(other.blocks[0].id), status: "resolved", resolution: "Closed",
+        }), /STALE/);
+      }
+      for (const [action, record] of [["reviewReport", other.reports[0]], ["reviewExpense", other.expenses[0]]]) {
+        await denied(() => save(admin, action, { id: String(record.id), status: "approved" }), /STALE/);
+      }
+      await denied(() => save(worker, "reviewExpense", {
+        id: String(local.records.expenses[0].id), status: "approved",
+      }), /FORBIDDEN/);
+    });
+  }
+
+  for (const local of companies) {
+    const foreign = companies.find((company) => company !== local);
+    await t.test(local.name + " permits local changes and rejects stale revisions", async () => {
+      const before = await h.operations(foreign.admin);
+      const update = {
+        owner: local.worker, site: String(local.site), action: "quantity",
+        id: String(local.records.items[0].id), revision: "1", installed: "4", tested: "1",
+      };
+      assert.equal(await h.saveOperation(local.worker, update), true);
+      const [item] = (await h.operations(local.worker)).items;
+      assert.deepEqual([item.installed, item.tested, item.revision], [4, 1, 2]);
+      await denied(() => h.saveOperation(local.worker, update), /STALE/);
+      assert.deepEqual(await h.operations(foreign.admin), before);
+    });
+  }
+
+  await t.test("inactive workers and suspended organizations lose workspace and photo access", async () => {
+    const [first, second] = companies;
+    await sql`update profiles set active = false where user_id = ${first.worker}`;
+    await sql`update organizations set status = 'suspended' where id = ${second.tenant}`;
+    for (const company of companies) {
+      const users = company === first ? [first.worker] : [second.worker, second.admin];
+      for (const user of users) {
+        await denied(() => h.operations(user), /Unauthorized/);
+        await denied(() => h.sitePhoto(user, company.records.photos[0].id), /Unauthorized/);
+        await denied(() => h.saveOperation(user, {
+          owner: user, action: "task", site: String(company.site), id: String(company.records.orders[0].id),
+          previous: "open", status: "done",
+        }), /Unauthorized/);
+      }
+    }
+    assert.equal((await h.operations(first.admin)).sites.length, 1);
+  });
+});
