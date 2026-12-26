@@ -99,6 +99,14 @@ test("populated upgrade, interrupted migration, retry and snapshot restore", asy
   assert.equal((await sql`select count(*)::int as n from incidents`)[0].n, 0);
   await applyThrough(32);
   assert.equal((await sql`select count(*)::int as n from staffing_requests`)[0].n, 0);
+  await sql`insert into manuals (tenant_id, title, product_model, custodian_id)
+    values (1, 'Upgrade manual', 'UPG-1', 'original')`;
+  await sql`insert into manual_revisions (tenant_id, manual_id, revision, body, approved, created_by)
+    values (1, 1, 1, 'first approved', true, 'original'), (1, 1, 2, 'second approved', true, 'original')`;
+  await applyThrough(33);
+  assert.equal((await sql`select count(*)::int as n from privilege_requests`)[0].n, 0);
+  assert.equal((await sql`select count(*)::int as n from manual_revisions where approved = true and superseded_by is null`)[0].n, 1);
+  assert.equal((await sql`select revision from manual_revisions where approved = true and superseded_by is null`)[0].revision, 2);
   const restored = new PGlite({ loadDataDir: snapshot });
   try {
     assert.deepEqual((await restored.query("select body from reports")).rows, [
