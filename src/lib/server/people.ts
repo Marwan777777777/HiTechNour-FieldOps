@@ -80,9 +80,17 @@ export const createWorker = createServerFn({ method: "POST" })
         values (${context.userId}, ${"create_user"}, ${username})`;
       let privilegeRequestId: number | null = null;
       if (privileged) {
+        const [created] = await sql<{ role: string; token_version: number }>`
+          select role, token_version from profiles
+          where tenant_id = ${admin.tenant_id} and user_id = ${id}`;
         const [request] = await sql<{ id: number }>`
-          insert into privilege_requests (tenant_id, target_user_id, requested_role, requested_by)
-          values (${admin.tenant_id}, ${id}, ${requested}, ${context.userId})
+          insert into privilege_requests (
+            tenant_id, target_user_id, requested_role, requested_by, target_role, target_token_version
+          )
+          values (
+            ${admin.tenant_id}, ${id}, ${requested}, ${context.userId},
+            ${created?.role ?? "employee"}, ${created?.token_version ?? 0}
+          )
           returning id`;
         privilegeRequestId = request.id;
         await writeAudit(sql, admin.tenant_id, context.userId, "privilege_request", "profile", id, "allowed", requested);
@@ -158,8 +166,8 @@ export const setWorkerRole = createServerFn({ method: "POST" })
     return withTransaction(async (sql) => {
       await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
       await requireActiveMember(sql, context.tenantId, data.userId);
-      const [target] = await sql<{ role: string }>`
-        select role from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      const [target] = await sql<{ role: string; token_version: number }>`
+        select role, token_version from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
       if (target?.role === "admin" && data.role !== "admin") {
         const admins = await sql<{ c: number }>`
           select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'admin' and active = true`;
@@ -174,8 +182,13 @@ export const setWorkerRole = createServerFn({ method: "POST" })
           return { ok: true, pending: true, privilegeRequestId: existing.id };
         }
         const [request] = await sql<{ id: number }>`
-          insert into privilege_requests (tenant_id, target_user_id, requested_role, requested_by)
-          values (${context.tenantId}, ${data.userId}, ${data.role}, ${context.userId})
+          insert into privilege_requests (
+            tenant_id, target_user_id, requested_role, requested_by, target_role, target_token_version
+          )
+          values (
+            ${context.tenantId}, ${data.userId}, ${data.role}, ${context.userId},
+            ${target?.role ?? "employee"}, ${target?.token_version ?? 0}
+          )
           returning id`;
         await writeAudit(sql, context.tenantId, context.userId, "privilege_request", "profile", data.userId, "allowed", data.role);
         return { ok: true, pending: true, privilegeRequestId: request.id };
@@ -222,13 +235,26 @@ export const decidePrivilegeRequest = createServerFn({ method: "POST" })
         requested_role: Role;
         requested_by: string;
         status: string;
-      }>`select id, target_user_id, requested_role, requested_by, status
+        target_role: string | null;
+        target_token_version: number | null;
+      }>`select id, target_user_id, requested_role, requested_by, status, target_role, target_token_version
         from privilege_requests
         where tenant_id = ${context.tenantId} and id = ${data.requestId} for update`;
       if (!request) throw new Error("NOT_FOUND");
       if (request.status !== "pending") throw new Error("ALREADY_DECIDED");
       denySelfApproval(context.userId, request.requested_by);
       denySelfApproval(context.userId, request.target_user_id);
+      await lockAdminTarget(sql, context.userId, context.tenantId, request.target_user_id);
+      const [current] = await sql<{ role: string; token_version: number; active: boolean }>`
+        select role, token_version, active from profiles
+        where tenant_id = ${context.tenantId} and user_id = ${request.target_user_id} for update`;
+      if (!current) throw new Error("WORKER_NOT_FOUND");
+      if (
+        request.target_role != null &&
+        (current.role !== request.target_role || current.token_version !== request.target_token_version)
+      ) {
+        throw new Error("STALE_PRIVILEGE");
+      }
       if (data.decision === "approved") {
         await requireActiveMember(sql, context.tenantId, request.target_user_id);
         await sql`update profiles set role = ${request.requested_role}, token_version = token_version + 1
