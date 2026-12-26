@@ -150,6 +150,22 @@ function allowlistedStatusCase(row: CaseRow): StatusCase {
   return projected;
 }
 
+async function replaceStaffingNotifications(
+  sql: Sql,
+  tenantId: number,
+  title: string,
+  headcount: number,
+) {
+  await sql`update notifications n
+    set title = 'Staffing request withdrawn',
+        body = ${`${title}: The staffing request is no longer current.`.slice(0, 240)},
+        read = false
+    from profiles p
+    where n.user_id = p.user_id and p.tenant_id = ${tenantId} and n.kind = 'contract'
+      and n.title = 'Staffing request'
+      and n.body = ${`${title}: ${headcount} requested, not a confirmed assignment`.slice(0, 240)}`;
+}
+
 async function requireSite(sql: Sql, tenantId: number, siteId: number | null | undefined) {
   if (siteId == null) return null;
   const [site] = await sql<{ id: number }>`select id from sites where tenant_id = ${tenantId} and id = ${siteId}`;
@@ -378,19 +394,23 @@ export const reviseContractCase = createServerFn({ method: "POST" })
       throw new Error("FORBIDDEN");
     }
     return withTransaction(async (tx) => {
-      const [row] = await tx<{ id: number; status: string; current_revision: number }>`
-        select id, status, current_revision from contract_cases
+      const [row] = await tx<{ id: number; title: string; status: string; current_revision: number }>`
+        select id, title, status, current_revision from contract_cases
         where tenant_id = ${actor.tenantId} and id = ${data.caseId} for update`;
       if (!row) throw new Error("NOT_FOUND");
       if (!["draft", "returned", "accepted", "staffing_requested"].includes(row.status)) {
         throw new Error("INVALID_TRANSITION");
       }
+      const [openStaffing] = await tx<{ headcount: number }>`
+        select headcount from staffing_requests
+        where tenant_id = ${actor.tenantId} and case_id = ${row.id} and status = 'requested'`;
       const next = row.current_revision + 1;
       await tx`insert into contract_revisions (tenant_id, case_id, revision, scope, prerequisites, open_questions, commercial_note, created_by)
         values (${actor.tenantId}, ${row.id}, ${next}, ${data.scope?.trim() || ""}, ${data.prerequisites?.trim() || ""},
           ${data.openQuestions?.trim() || ""}, ${data.commercialNote?.trim() || ""}, ${actor.userId})`;
       await tx`update staffing_requests set status = 'superseded'
         where tenant_id = ${actor.tenantId} and case_id = ${row.id} and status = 'requested'`;
+      if (openStaffing) await replaceStaffingNotifications(tx, actor.tenantId, row.title, openStaffing.headcount);
       await tx`update contract_cases set current_revision = ${next}, status = 'draft'
         where tenant_id = ${actor.tenantId} and id = ${row.id}`;
       await writeAudit(tx, actor.tenantId, actor.userId, "contract_revise", "contract_case", String(row.id), "allowed", String(next));

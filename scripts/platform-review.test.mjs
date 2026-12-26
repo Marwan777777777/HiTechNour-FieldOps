@@ -327,4 +327,35 @@ test("platform review regressions across two tenants", async (t) => {
     await h.decidePrivilegeRequest("htn_admin2", { requestId: again.privilegeRequestId, decision: "approved" });
     assert.equal((await sql`select role from profiles where user_id='htn_eng'`)[0].role, "ceo");
   });
+
+  await t.test("superseded staffing replaces the HR notification", async () => {
+    const created = await h.createContractCase("htn_pre", {
+      title: "Withdrawn staffing ZX", siteId: 1, scope: "Install readers", commercialNote: "COMMERCIAL-SECRET-ZX",
+    });
+    await h.submitContractCase("htn_pre", { caseId: created.id });
+    await h.reviewContractCase("htn_inst", {
+      caseId: created.id, decision: "accepted", expectedRevision: 1, expectedStatus: "submitted",
+    });
+    await h.requestStaffing("htn_pre", {
+      caseId: created.id, startsOn: today, endsOn: today, headcount: 4, skills: "readers",
+    });
+    const before = await sql`select title, body from notifications
+      where user_id='htn_hr' and kind='contract' and body like 'Withdrawn staffing ZX:%'`;
+    assert.equal(before.length, 1);
+    assert.equal(before[0].title, "Staffing request");
+    await h.reviseContractCase("htn_pre", {
+      caseId: created.id, scope: "Install readers revised", commercialNote: "COMMERCIAL-SECRET-ZX",
+    });
+    const hrDesk = await h.listContractCases("htn_hr");
+    assert.equal(hrDesk.cases.some((c) => c.id === created.id), false);
+    const after = await sql`select title, body from notifications
+      where user_id='htn_hr' and kind='contract' and body like 'Withdrawn staffing ZX:%'`;
+    assert.equal(after.length, 1);
+    assert.equal(after[0].title, "Staffing request withdrawn");
+    assert.equal(after.some((n) => n.title === "Staffing request"), false);
+    const foreign = await sql`select n.title from notifications n
+      join profiles p on p.user_id = n.user_id
+      where p.tenant_id=2 and n.kind='contract' and n.body like 'Withdrawn staffing ZX:%'`;
+    assert.equal(foreign.length, 0);
+  });
 });
