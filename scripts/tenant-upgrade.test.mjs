@@ -54,6 +54,25 @@ test("populated upgrade, interrupted migration, retry and snapshot restore", asy
     { tenant_id: null },
   ]);
   assert.deepEqual(await sql`select tenant_id from survey_answers`, [{ tenant_id: 1 }]);
+  await applyThrough(18);
+  await pg.exec(`
+    insert into profiles (user_id,full_name,active) values
+      ('inactive-empty','Inactive',false), ('inactive-history','Inactive',false);
+    insert into checkins (user_id,site_id,type,client_event_id,device_id,lat,lng,distance_meters,status)
+      values ('inactive-history',1,'check_in','legacy-punch','legacy-phone',30,31,0,'inside');
+  `);
+  await assert.rejects(applyThrough(19, true), /simulate interruption/);
+  assert.equal(await applyThrough(19), 1);
+  assert.equal(await applyThrough(19), 0);
+  assert.deepEqual(await sql`select user_id, account_state, active from profiles order by user_id`, [
+    { user_id: "inactive-empty", account_state: "review", active: false },
+    { user_id: "inactive-history", account_state: "review", active: false },
+    { user_id: "original", account_state: "active", active: true },
+  ]);
+  assert.equal((await sql`select id from checkins where user_id='inactive-history'`).length, 1);
+  assert.equal((await requireActor(sql, "original")).role, "admin");
+  await assert.rejects(requireActor(sql, "inactive-empty"));
+  await assert.rejects(sql`update profiles set active=true where user_id='inactive-history'`, { code: "23514" });
   const restored = new PGlite({ loadDataDir: snapshot });
   try {
     assert.deepEqual((await restored.query("select body from reports")).rows, [

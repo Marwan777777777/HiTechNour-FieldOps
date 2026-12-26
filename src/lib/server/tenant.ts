@@ -105,6 +105,16 @@ export async function resolveTenantConfig(
   return toConfig(row);
 }
 
+// Keep unprovisioned identities eligible for the existing bootstrap flow.
+// A known disabled profile must never receive a new authentication session.
+export async function canCreateSession(sql: Sql, userId: string) {
+  const [profile] = await sql<{ allowed: boolean }>`
+    select p.active and o.status in ('active', 'trial') as allowed
+    from profiles p join organizations o on o.id = p.tenant_id
+    where p.user_id = ${userId}`;
+  return profile?.allowed ?? true;
+}
+
 /** The authenticated caller, with the tenant every query must be scoped to. */
 export type Actor = {
   userId: string;

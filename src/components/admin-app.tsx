@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, FlagChip, Kicker, Panel, Stat } from "@/components/chrome";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cairoDate, cairoTimeStr, cairoToIso, needsMapsExpand, parseGoogleMapsUrl } from "@/lib/geo";
+import { decisionReasons, transitions, type AccountChange, type AccountState, type AccountAction, type DecisionReason } from "@/lib/account-lifecycle";
 import { type Locale, type Msg, t } from "@/lib/i18n";
 import {
   activityLog,
@@ -32,7 +33,7 @@ import {
   adminReports,
   approveDevice,
   rejectDevice,
-  deleteWorker as removeSignup,
+  changeWorkerState,
   closeOpenShift,
   createManualAttendance,
   exportAttendanceCsv,
@@ -55,8 +56,7 @@ import {
   saveSite,
   saveSiteGroup,
   deleteSite,
-  setWorkerActive,
-  deleteWorker,
+
   setWorkerSkill,
   workerAttendanceCsv,
   workerAttendanceHistory,
@@ -857,6 +857,92 @@ function TeamToday({ locale }: { locale: Locale }) {
   );
 }
 
+const accountLabels: Record<AccountState, Msg> = {
+  active: "active", pending: "pendingRegistration", suspended: "suspendedAccount",
+  archived: "archivedAccount", rejected: "rejectedRegistration", review: "reviewAccount",
+};
+const accountActions: Record<AccountAction, [Msg, Msg]> = {
+  approve: ["approveRegistration", "confirmApprove"],
+  reject: ["rejectRegistration", "confirmReject"],
+  suspend: ["suspendAccess", "confirmSuspend"],
+  reinstate: ["reinstateAccess", "confirmReinstate"],
+  archive: ["archiveEmployee", "confirmArchive"],
+  restore: ["restoreEmployee", "confirmRestore"],
+};
+
+const reasonLabels: Record<DecisionReason, Msg> = {
+  access_review: "accessReview",
+  temporary_absence: "temporaryAbsence",
+  security_concern: "securityConcern",
+  employment_ended: "employmentEnded",
+  duplicate_record: "duplicateRecord",
+  administrative_review: "administrativeReview",
+  registration_unverified: "registrationUnverified",
+  registration_declined: "registrationDeclined",
+};
+
+function AccountActions({ locale, person }: {
+  locale: Locale;
+  person: { user_id: string; full_name: string; account_state: AccountState; token_version: number };
+}) {
+  const qc = useQueryClient();
+  const [decision, setDecision] = useState<AccountChange | null>(null);
+  const change = useMutation({
+    mutationFn: (data: AccountChange) => changeWorkerState({ data }),
+    onSuccess: () => toast.success(t(locale, "saved")),
+    onError: (error) => toast.error(t(locale, error.message.includes("ACCOUNT_STATE_CHANGED")
+      ? "accountChanged" : "accountUpdateFailed")),
+    onSettled: () => {
+      setDecision(null);
+      return qc.invalidateQueries({ predicate: ({ queryKey }) => queryKey[0] !== "htn-home" });
+    },
+  });
+  const actions = Object.keys(transitions[person.account_state]) as AccountAction[];
+  const action = decision?.action;
+  const reasons = action === "suspend" || action === "archive" || action === "reject"
+    ? decisionReasons[action] : [];
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {actions.map((key) => (
+        <Button key={key} size="sm" disabled={change.isPending}
+          variant={key === "reject" || key === "suspend" || key === "archive" ? "danger" : "outline"}
+          onClick={() => setDecision({
+            userId: person.user_id, action: key, expectedState: person.account_state, expectedVersion: person.token_version,
+          })}>
+          {t(locale, accountActions[key][0])}
+        </Button>
+      ))}
+      {decision && (
+        <Sheet open title={t(locale, accountActions[decision.action][0])}
+          onOpenChange={(open) => { if (!open && !change.isPending) setDecision(null); }}>
+          <p className="font-medium"><bdi>{person.full_name}</bdi></p>
+          <p className="text-sm leading-relaxed text-muted">{t(locale, accountActions[decision.action][1])}</p>
+          {reasons.length > 0 && (
+            <label className="grid gap-2 text-sm">
+              {t(locale, "accountReason")}
+              <select className="min-h-11 rounded-lg border border-line bg-elevated px-3"
+                disabled={change.isPending} value={decision.reason ?? ""}
+                onChange={(e) => setDecision({ ...decision, reason: e.target.value as DecisionReason })}>
+                <option value="" disabled>{t(locale, "accountReason")}</option>
+                {reasons.map((reason) => <option key={reason} value={reason}>{t(locale, reasonLabels[reason])}</option>)}
+              </select>
+            </label>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={change.isPending} onClick={() => setDecision(null)}>
+              {t(locale, "cancel")}
+            </Button>
+            <Button disabled={change.isPending || (reasons.length > 0 && !decision.reason)}
+              onClick={() => change.mutate(decision)}>
+              {t(locale, accountActions[decision.action][0])}
+            </Button>
+          </div>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
 function Queue({ locale }: { locale: Locale }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["htn-queue"], queryFn: () => listFlagged() });
@@ -1251,79 +1337,62 @@ function Queue({ locale }: { locale: Locale }) {
                     <div>
                       <p className="text-sm font-semibold text-fg">{p.full_name || p.email}</p>
                       <p className="font-mono text-xs text-faint">
-                        {p.pending_device_id ? t(locale, "pendingDeviceTitle") : t(locale, "accountPending")}
+                        {p.active ? t(locale, "pendingDeviceTitle") : t(locale, "pendingRegistration")}
                       </p>
-                      {p.pending_device_id ? (
+                      {p.active && p.pending_device_id ? (
                         <p className="font-mono text-[11px] text-faint truncate max-w-[200px]" title={p.pending_device_id}>
                           {p.pending_device_id}
                         </p>
                       ) : null}
                     </div>
-                    <div className="flex gap-2 shrink-0">
-                      {p.pending_device_id ? (
-                        <Button
-                          size="sm"
-                          className="h-9 px-3 text-xs"
-                          onClick={async () => {
-                            try {
-                              await approveDevice({
-                                data: {
-                                  userId: p.user_id,
-                                  expectedDeviceId: p.pending_device_id!,
-                                },
-                              });
-                            } catch (err: unknown) {
-                              const msg = err instanceof Error ? err.message : String(err);
-                              if (msg.includes("DEVICE_REQUEST_CHANGED") || msg.includes("NO_PENDING_DEVICE")) {
-                                toast.error(t(locale, "deviceRequestChanged"));
-                              } else {
-                                toast.error(msg);
+                    {!p.active ? <AccountActions locale={locale} person={p} /> : (
+                      <div className="flex flex-wrap gap-2">
+                        {p.pending_device_id ? (
+                          <Button
+                            size="sm"
+                            className="h-9 px-3 text-xs"
+                            onClick={async () => {
+                              try {
+                                await approveDevice({
+                                  data: {
+                                    userId: p.user_id,
+                                    expectedDeviceId: p.pending_device_id!,
+                                  },
+                                });
+                              } catch (err: unknown) {
+                                const msg = err instanceof Error ? err.message : String(err);
+                                if (msg.includes("DEVICE_REQUEST_CHANGED") || msg.includes("NO_PENDING_DEVICE")) {
+                                  toast.error(t(locale, "deviceRequestChanged"));
+                                } else {
+                                  toast.error(msg);
+                                }
                               }
-                            }
-                            refresh();
-                          }}
-                        >
-                          {t(locale, "approveDevice")}
-                        </Button>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        className="h-9 px-3 text-xs"
-                        onClick={async () => {
-                          const ar = locale === "ar";
-                          const name = p.full_name || p.email;
-                          if (!window.confirm(p.pending_device_id
-                            ? (ar ? `رفض هاتف ${name}؟` : `Reject the new phone for ${name}?`)
-                            : (ar ? `حذف حساب ${name}؟` : `Delete the account of ${name}? This cannot be undone.`))) return;
-                          try {
-                            if (p.pending_device_id) {
-                              await rejectDevice({ data: { userId: p.user_id, expectedDeviceId: p.pending_device_id } });
-                            } else {
-                              await removeSignup({ data: { userId: p.user_id } });
-                            }
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : "Failed");
-                          }
-                          refresh();
-                        }}
-                      >
-                        {locale === "ar" ? "رفض" : "Reject"}
-                      </Button>
-                      {!p.active ? (
+                              refresh();
+                            }}
+                          >
+                            {t(locale, "approveDevice")}
+                          </Button>
+                        ) : null}
                         <Button
                           size="sm"
-                          variant={p.pending_device_id ? "outline" : "primary"}
+                          variant="danger"
                           className="h-9 px-3 text-xs"
                           onClick={async () => {
-                            await setWorkerActive({ data: { userId: p.user_id, active: true } });
+                            const ar = locale === "ar";
+                            const name = p.full_name || p.email;
+                            if (!window.confirm(ar ? `رفض هاتف ${name}؟` : `Reject the new phone for ${name}?`)) return;
+                            try {
+                              await rejectDevice({ data: { userId: p.user_id, expectedDeviceId: p.pending_device_id! } });
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : "Failed");
+                            }
                             refresh();
                           }}
                         >
-                          {t(locale, "activate")}
+                          {locale === "ar" ? "رفض" : "Reject"}
                         </Button>
-                      ) : null}
-                    </div>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1432,9 +1501,10 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [mobileListOpen, setMobileListOpen] = useState(false);
+  const [includeInactive, setIncludeInactive] = useState(false);
   const list = useQuery({
-    queryKey: ["htn-workers", q],
-    queryFn: () => listWorkers({ data: { q, includeInactive: true, pageSize: 500 } }),
+    queryKey: ["htn-workers", q, includeInactive],
+    queryFn: () => listWorkers({ data: { q, includeInactive, pageSize: 500 } }),
   });
   const detail = useQuery({
     queryKey: ["htn-worker", selected],
@@ -1445,6 +1515,8 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["htn-workers"] });
     void qc.invalidateQueries({ queryKey: ["htn-worker"] });
+    void qc.invalidateQueries({ queryKey: ["htn-queue"] });
+    void qc.invalidateQueries({ queryKey: ["htn-overview"] });
   };
 
   return (
@@ -1464,6 +1536,10 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
           </Button>
         ) : null}
         <CreatePerson locale={locale} onDone={refresh} />
+        <label className="mt-3 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={includeInactive} onChange={(e) => setIncludeInactive(e.target.checked)} />
+          {t(locale, "showInactive")}
+        </label>
         <input
           className="mt-3 h-11 w-full rounded-lg border border-line bg-elevated px-3 text-sm"
           placeholder={t(locale, "search")}
@@ -1493,7 +1569,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
                     <span className="font-mono text-xs text-faint">{loginName(row)}</span>
                   </span>
                   <span className={`text-xs ${row.active ? "text-ok" : "text-warn"}`}>
-                    {row.active ? "ok" : "off"}
+                    {t(locale, accountLabels[row.account_state])}
                   </span>
                 </button>
               </li>
@@ -1529,9 +1605,11 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
           <Skeleton className="h-80" />
         ) : (
           <WorkerDetail
+            key={detail.data.user.user_id}
             locale={locale}
             data={detail.data}
             sites={home.sites}
+            actorId={home.me.user_id}
             onDone={refresh}
           />
         )}
@@ -1546,14 +1624,16 @@ function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [pendingApproval, setPendingApproval] = useState(false);
   const save = useMutation({
-    mutationFn: () => createWorker({ data: { username, password, fullName, phone } }),
+    mutationFn: () => createWorker({ data: { username, password, fullName, phone, pendingApproval } }),
     onSuccess: () => {
       toast.success(t(locale, "created"));
       setUsername("");
       setPassword("");
       setFullName("");
       setPhone("");
+      setPendingApproval(false);
       setOpen(false);
       onDone();
     },
@@ -1572,6 +1652,10 @@ function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" placeholder={t(locale, "fullName")} value={fullName} onChange={(e) => setFullName(e.target.value)} />
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" placeholder={t(locale, "phone")} value={phone} onChange={(e) => setPhone(e.target.value)} />
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" type="password" placeholder={t(locale, "password")} value={password} onChange={(e) => setPassword(e.target.value)} />
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={pendingApproval} onChange={(e) => setPendingApproval(e.target.checked)} />
+        {t(locale, "requireApproval")}
+      </label>
       <div className="flex gap-2">
         <Button disabled={save.isPending} onClick={() => save.mutate()}>
           {t(locale, "addPerson")}
@@ -1588,9 +1672,11 @@ function WorkerDetail({
   locale,
   data,
   sites,
+  actorId,
   onDone,
 }: {
   locale: Locale;
+  actorId: string;
   data: Awaited<ReturnType<typeof workerDetail>>;
   sites: HomeData["sites"];
   onDone: () => void;
@@ -1607,6 +1693,8 @@ function WorkerDetail({
       <div>
         <h2 className="font-display text-xl font-semibold">{u.full_name}</h2>
         <p className="font-mono text-xs text-muted">{u.email}</p>
+        <p className="mt-2 text-sm font-medium">{t(locale, accountLabels[u.account_state])}</p>
+        {u.user_id !== actorId && <AccountActions locale={locale} person={u} />}
       </div>
       <div className="rounded-xl border border-line bg-elevated p-3">
         <Kicker>{t(locale, "loginAs")}</Kicker>
@@ -1656,54 +1744,17 @@ function WorkerDetail({
         >
           {t(locale, "forceLogout")}
         </Button>
-        <Button
-          variant="danger"
-          onClick={async () => {
-            await setWorkerActive({ data: { userId: u.user_id, active: !u.active } });
-            onDone();
-          }}
-        >
-          {u.active ? t(locale, "deactivate") : t(locale, "activate")}
-        </Button>
-        <Button
-          variant="outline"
-          onClick={async () => {
-            await setWorkerRole({ data: { userId: u.user_id, role: u.role === "admin" ? "employee" : "admin" } });
-            onDone();
-          }}
-        >
-          {u.role === "admin" ? t(locale, "makeWorker") : t(locale, "makeAdmin")}
-        </Button>
-        <Button
-          variant="danger"
-          onClick={async () => {
-            if (!window.confirm(t(locale, "confirmDeleteWorker"))) return;
-            try {
-              await deleteWorker({ data: { userId: u.user_id } });
-              toast.success(t(locale, "workerDeleted"));
+        {u.active && u.user_id !== actorId && (
+          <Button
+            variant="outline"
+            onClick={async () => {
+              await setWorkerRole({ data: { userId: u.user_id, role: u.role === "admin" ? "employee" : "admin" } });
               onDone();
-            } catch (e) {
-              const msg = e instanceof Error ? e.message : "";
-              if (msg.startsWith("HAS_ATTENDANCE_HISTORY")) {
-                // Deleting is blocked by default because it also erases
-                // payroll/attendance history — offer that as an explicit,
-                // separate choice instead of silently just deactivating.
-                if (window.confirm(t(locale, "confirmForceDeleteWorker"))) {
-                  await deleteWorker({ data: { userId: u.user_id, force: true } });
-                  toast.success(t(locale, "workerDeleted"));
-                } else {
-                  toast.error(t(locale, "workerHasHistoryDeactivated"));
-                  await setWorkerActive({ data: { userId: u.user_id, active: false } });
-                }
-                onDone();
-              } else {
-                toast.error(msg || "Failed");
-              }
-            }
-          }}
-        >
-          {t(locale, "deleteWorkerPermanently")}
-        </Button>
+            }}
+          >
+            {u.role === "admin" ? t(locale, "makeWorker") : t(locale, "makeAdmin")}
+          </Button>
+        )}
       </div>
       <div className="flex gap-2">
         <input
@@ -1734,7 +1785,7 @@ function WorkerDetail({
         <Kicker>{t(locale, "hoursHeat")}</Kicker>
         <HoursHeat days={data.hours.days} />
       </div>
-      <div>
+      {u.active && <div>
         <Kicker>{t(locale, "assign")}</Kicker>
         <div className="grid gap-2 md:grid-cols-2">
           <select
@@ -1768,7 +1819,7 @@ function WorkerDetail({
         >
           {t(locale, "assign")}
         </Button>
-      </div>
+      </div>}
       <div>
         <Kicker>{t(locale, "history")}</Kicker>
         <ul className="grid gap-1">
@@ -1848,7 +1899,7 @@ function Attendance({ locale }: { locale: Locale }) {
   });
 
   const list = useQuery({
-    queryKey: ["htn-workers", q],
+    queryKey: ["htn-workers", q, "attendance"],
     queryFn: () => listWorkers({ data: { q, includeInactive: true, pageSize: 500 } }),
   });
 
@@ -2470,7 +2521,7 @@ function Attendance({ locale }: { locale: Locale }) {
                     applyWorkerDefaults(uid);
                   }}
                 >
-                  {(list.data?.rows ?? []).map((w) => (
+                  {(list.data?.rows ?? []).filter((w) => w.active).map((w) => (
                     <option key={w.user_id} value={w.user_id}>
                       {w.full_name} ({loginName(w)})
                     </option>

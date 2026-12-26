@@ -1,4 +1,4 @@
-import { lockAdminTarget, requireSite, adminTenant } from "./access.ts";
+import { requireActiveMember, lockAdminTarget, requireSite, adminTenant } from "./access.ts";
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { createServerFn } from "@tanstack/react-start";
@@ -21,6 +21,7 @@ export const createWorker = createServerFn({ method: "POST" })
       fullName: string;
       phone?: string;
       role?: "admin" | "employee";
+      pendingApproval?: boolean;
     }) => d,
   )
   .middleware([authMiddleware])
@@ -33,6 +34,8 @@ export const createWorker = createServerFn({ method: "POST" })
     if (password.length < 8) throw new Error("Password must be at least 8 characters.");
     const email = toAuthEmail(username);
     const role = data.role === "admin" ? "admin" : "employee";
+    const pending = data.pendingApproval === true;
+    if (pending && role === "admin") throw new Error("INVALID_ACCOUNT_TRANSITION");
     const hash = await hashPassword(password);
     return withTransaction(async (sql) => {
       if (await adminTenant(sql, context.userId) !== admin.tenant_id) throw new Error("FORBIDDEN");
@@ -45,10 +48,10 @@ export const createWorker = createServerFn({ method: "POST" })
         values (${randomUUID()}, ${id}, ${"credential"}, ${id}, ${hash}, now(), now())`;
       // New accounts always join the creating admin's organization.
       await sql`insert into profiles (
-          user_id, email, username, full_name, phone, role, active, device_approved, tenant_id
+          user_id, email, username, full_name, phone, role, active, account_state, device_approved, tenant_id
         ) values (
           ${id}, ${email}, ${username.slice(0, 40)}, ${fullName}, ${data.phone?.trim() || null},
-          ${role}, ${true}, ${true}, ${admin.tenant_id}
+          ${role}, ${!pending}, ${pending ? "pending" : "active"}, ${true}, ${admin.tenant_id}
         )`;
       await sql`insert into activity_logs (user_id, kind, detail)
         values (${context.userId}, ${"create_user"}, ${username})`;
@@ -91,6 +94,7 @@ export const setWorkerRole = createServerFn({ method: "POST" })
     }
     return withTransaction(async (sql) => {
       await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
+      await requireActiveMember(sql, context.tenantId, data.userId);
       if (data.role !== "admin") {
         const admins = await sql<{ c: number }>`
           select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'admin' and active = true`;
@@ -99,7 +103,7 @@ export const setWorkerRole = createServerFn({ method: "POST" })
           throw new Error("Cannot demote the last admin.");
         }
       }
-      await sql`update profiles set role = ${data.role}, title = ${data.title ?? null}
+      await sql`update profiles set role = ${data.role}, title = ${data.title ?? null}, token_version = token_version + 1
         where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
       return { ok: true };
     });

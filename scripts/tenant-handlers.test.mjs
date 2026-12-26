@@ -9,6 +9,8 @@ import ts from "typescript";
 import ExcelJS from "exceljs";
 import { PGlite } from "@electric-sql/pglite";
 import { setupTenants, toSql } from "./tenant-test-db.mjs";
+import { canCreateSession } from "../src/lib/server/tenant.ts";
+import { attendanceQueue } from "../src/lib/offline-queue.ts";
 import { sendDailyReports } from "../src/lib/server/daily-report.ts";
 
 // Run the actual server handlers and middleware against one disposable DB.
@@ -161,8 +163,7 @@ test("FieldOps tenant boundaries", async (t) => {
     for (const name of [
       "resetWorkerPassword",
       "setWorkerRole",
-      "deleteWorker",
-      "setWorkerActive",
+      "changeWorkerState",
       "resetDevice",
       "forceLogout",
       "setWorkerSkill",
@@ -255,13 +256,17 @@ test("FieldOps tenant boundaries", async (t) => {
       h.resetWorkerPassword(a, { userId, newPassword: "synthetic-only" }),
       /WORKER_NOT_FOUND/,
     );
-    await assert.rejects(h.deleteWorker(a, { userId, force: true }), /WORKER_NOT_FOUND/);
+    await assert.rejects(h.deleteWorker(a, { userId, force: true }), /ACCOUNT_DELETION_DISABLED/);
     assert.equal((await sql`select id from "user" where id=${userId}`).length, 1);
     await h.resetWorkerPassword(b, { userId, newPassword: "test-reset" });
-    await h.setWorkerActive(b, { userId, active: false });
+    const { user } = await h.workerDetail(b, { userId });
+    await h.changeWorkerState(b, {
+      userId, action: "suspend", expectedState: "active", expectedVersion: user.token_version,
+    });
     await assert.rejects(h.refreshHome(userId));
-    await h.deleteWorker(b, { userId });
-    assert.equal((await sql`select id from "user" where id=${userId}`).length, 0);
+    await assert.rejects(h.deleteWorker(b, { userId }), /ACCOUNT_DELETION_DISABLED/);
+    assert.equal((await sql`select id from "user" where id=${userId}`).length, 1);
+    assert.equal((await sql`select id from "account" where "userId"=${userId}`).length, 1);
   });
   await t.test("daily claims, retries, recipients and manual resend are independent", async () => {
     const env = {
@@ -650,5 +655,211 @@ test("F01 workspace isolation with both organizations populated", async (t) => {
       }
     }
     assert.equal((await h.operations(first.admin)).sites.length, 1);
+  });
+});
+
+test("F01.1 lifecycle preserves identity and work across both organizations", async (t) => {
+  const { pg, sql } = await setupTenants();
+  t.after(() => pg.close());
+  const h = handlers(pg, sql);
+  const cases = [
+    { admin: "htn_admin", other: "acme_admin", tenant: 1, site: 1 },
+    { admin: "acme_admin", other: "htn_admin", tenant: 2, site: 501 },
+  ];
+  const create = async (admin, pendingApproval = false) => {
+    const username = randomUUID();
+    const { userId } = await h.createWorker(admin, {
+      username, fullName: username, password: "synthetic-only", pendingApproval,
+    });
+    return userId;
+  };
+  const request = async (admin, userId, action) => {
+    const { user } = await h.workerDetail(admin, { userId });
+    return { userId, action, expectedState: user.account_state, expectedVersion: user.token_version };
+  };
+  const change = async (admin, userId, action) =>
+    h.changeWorkerState(admin, await request(admin, userId, action));
+  const session = async (userId) => {
+    const id = randomUUID();
+    await sql`insert into "session" (id, "userId", token, "updatedAt", "expiresAt")
+      values (${id}, ${userId}, ${id}, now(), now() + interval '1 day')`;
+  };
+  const retained = async (userId) => ({
+    identity: await sql`select id,email from "user" where id=${userId}`,
+    credential: await sql`select id,password from "account" where "userId"=${userId}`,
+    punches: await sql`select * from checkins where user_id=${userId} order by id`,
+    reports: await sql`select * from reports where user_id=${userId}`,
+    daily: await sql`select * from site_reports where user_id=${userId}`,
+    expenses: await sql`select * from expenses where user_id=${userId}`,
+    evidence: await sql`select * from evidence_photos where user_id=${userId} order by id`,
+    assignments: await sql`select * from assignments where user_id=${userId}`,
+    devices: await sql`select device_id, device_public_key, pending_device_id, device_approved
+      from profiles where user_id=${userId}`,
+  });
+
+  for (const { admin, other, tenant, site } of cases) {
+    await t.test("registration decisions and disabled access for tenant " + tenant, async () => {
+      const pending = await create(admin, true);
+      const rejected = await create(admin, true);
+      const inactive = (await h.listWorkers(admin, { includeInactive: true })).rows;
+      assert.equal(inactive.find((row) => row.user_id === pending).account_state, "pending");
+      assert.ok(!(await h.listWorkers(admin, { includeInactive: false })).rows.some((row) => row.user_id === pending));
+      assert.equal(await canCreateSession(sql, pending), false);
+      await assert.rejects(h.bootstrap(pending), /ACCOUNT_DEACTIVATED/);
+      const queue = (await h.listFlagged(admin)).pendingPeople;
+      assert.ok(queue.some((row) => row.user_id === pending));
+      assert.ok(!queue.some((row) => row.user_id === "acme_gone"));
+      const approve = await request(admin, pending, "approve");
+      await assert.rejects(h.changeWorkerState(other, approve), /WORKER_NOT_FOUND/);
+      await assert.rejects(h.changeWorkerState(pending, approve), /Unauthorized/);
+      await session(rejected);
+      const before = await retained(rejected);
+      await change(admin, rejected, "reject");
+      assert.deepEqual(await retained(rejected), before);
+      assert.equal(await canCreateSession(sql, rejected), false);
+      assert.deepEqual(await sql`select id from "session" where "userId"=${rejected}`, []);
+      await assert.rejects(change(admin, rejected, "approve"), /INVALID_ACCOUNT_TRANSITION/);
+      await h.changeWorkerState(admin, approve);
+      assert.equal(await canCreateSession(sql, pending), true);
+      await assert.rejects(h.changeWorkerState(admin, approve), /ACCOUNT_STATE_CHANGED/);
+      assert.ok(!(await h.listFlagged(admin)).pendingPeople.some((row) => [pending, rejected].includes(row.user_id)));
+      for (const action of ["suspend", "archive"]) {
+        await assert.rejects(change(admin, admin, action), /SELF_ACCOUNT_ACTION/);
+      }
+      await assert.rejects(h.setWorkerRole(admin, { userId: admin, role: "employee" }), /yourself/);
+      await assert.rejects(h.changeWorkerState(pending, await request(admin, rejected, "approve")), /FORBIDDEN/);
+      const [count] = await sql`select count(*)::int as n from profiles
+        where tenant_id=${tenant} and active and role='admin'`;
+      assert.equal(count.n, 1);
+      await assert.rejects(h.saveAssignment(admin, {
+        siteId: site, userId: rejected, startDate: "2026-03-01", endDate: "2026-03-01",
+      }), /EMPLOYEE_INACTIVE/);
+    });
+
+    await t.test("suspension, archive and restoration for tenant " + tenant, async () => {
+      const userId = await create(admin);
+      const empty = await create(admin);
+      const save = (action, fields) => h.saveOperation(userId, { owner: userId, site: String(site), action, ...fields });
+      await sql`update profiles set device_id='phone', pending_device_id='next-phone' where user_id=${userId}`;
+      await sql`insert into assignments (site_id,user_id,start_date,end_date)
+        values (${site},${userId},current_date-1,current_date+1)`;
+      await sql`insert into reports (user_id,site_id,title,body) values (${userId},${site},'Field','Retain')`;
+      await sql`insert into checkins (user_id,site_id,type,client_event_id,device_id,lat,lng,distance_meters,status,actual_time)
+        values (${userId},${site},'check_in','start','phone',30,31,0,'inside','2026-03-10 08:00+02'),
+               (${userId},${site},'check_out','end','phone',30,31,0,'inside','2026-03-10 16:00+02')`;
+      const photo = "data:image/jpeg;base64,/9j/4AAQSkZJRgAB";
+      await save("report", { version: "0", status: "submitted", work: "Retain", photo });
+      await save("expense", { category: "fuel", amount: "50.00", description: "Retain", event: randomUUID(), photo });
+      const before = await retained(userId);
+      assert.equal(before.evidence.length, 2);
+      const range = { from: "2026-03-10", to: "2026-03-10" };
+      const payroll = await h.exportPayrollCsv(admin, range);
+      const audit = () => sql`select * from activity_logs order by id`;
+      const originalAudit = await audit();
+      const pushes = h.pushes.length;
+      for (const target of [empty, userId]) {
+        for (const force of [false, true]) {
+          await assert.rejects(h.deleteWorker(admin, { userId: target, force }), /ACCOUNT_DELETION_DISABLED/);
+        }
+        await assert.rejects(h.setWorkerActive(admin, { userId: target, active: false }), /ACCOUNT_ACTION_RETIRED/);
+      }
+      assert.deepEqual(await audit(), originalAudit);
+      assert.equal(h.pushes.length, pushes);
+      await session(userId);
+      const suspend = { ...await request(admin, userId, "suspend"), reason: "temporary_absence" };
+      await assert.rejects(h.changeWorkerState(admin, { ...suspend, reason: "invalid" }), /INVALID_ACCOUNT_REASON/);
+      await assert.rejects(h.changeWorkerState(other, suspend), /WORKER_NOT_FOUND/);
+      await assert.rejects(h.changeWorkerState(userId, suspend), /FORBIDDEN/);
+      await h.changeWorkerState(admin, suspend);
+      assert.deepEqual(await sql`select id from "session" where "userId"=${userId}`, []);
+      assert.equal(await canCreateSession(sql, userId), false);
+      await assert.rejects(h.refreshHome(userId), /Unauthorized/);
+      await assert.rejects(h.bootstrap(userId), /ACCOUNT_DEACTIVATED/);
+      await assert.rejects(h.setWorkerActive(admin, { userId, active: true }), /ACCOUNT_ACTION_RETIRED/);
+      await assert.rejects(h.changeWorkerState(admin, suspend), /ACCOUNT_STATE_CHANGED/);
+      assert.ok(!(await h.listFlagged(admin)).pendingPeople.some((row) => row.user_id === userId));
+      assert.deepEqual(await h.exportPayrollCsv(admin, range), payroll);
+
+      const owner = { userId, tenantId: tenant };
+      const rows = new Map();
+      const queue = attendanceQueue(async (key, edit) => {
+        const id = JSON.stringify([key.tenantId, key.userId]);
+        const [next, result] = edit(rows.get(id));
+        rows.set(id, next);
+        return result;
+      });
+      const attempt = { ...owner, kind: "punch", payload: { type: "check_in", siteId: site, clientEventId: randomUUID() } };
+      await queue.save(attempt);
+      await queue.sync(owner, (data) => h.syncAttendance(userId, data));
+      assert.equal((await queue.read(owner)).receipt.code, "SESSION");
+      assert.equal(await queue.acknowledge(owner, attempt.payload.clientEventId), false);
+      assert.equal(await queue.read({ ...owner, userId: empty }), undefined);
+      assert.equal((await h.syncAttendance(empty, attempt)).code, "SESSION");
+
+      await change(admin, userId, "archive");
+      assert.equal(await canCreateSession(sql, userId), false);
+      await assert.rejects(h.refreshHome(userId), /Unauthorized/);
+      const archived = await h.workerDetail(admin, { userId });
+      assert.equal(archived.user.account_state, "archived");
+      assert.equal(archived.tasks.length, 1);
+      const dates = { startDate: range.from, endDate: range.to };
+      await assert.rejects(h.saveAssignment(admin, { userId, siteId: site, ...dates }), /EMPLOYEE_INACTIVE/);
+      await assert.rejects(h.upsertAssignment(admin, { userId, siteId: site, ...dates }), /EMPLOYEE_INACTIVE/);
+      await assert.rejects(h.bulkAssignSite(admin, { siteId: site, userIds: [userId], date: range.from }), /EMPLOYEE_INACTIVE/);
+      await assert.rejects(change(admin, userId, "reinstate"), /INVALID_ACCOUNT_TRANSITION/);
+      await change(admin, userId, "restore");
+      assert.equal(await canCreateSession(sql, userId), false);
+      assert.equal((await h.workerDetail(admin, { userId })).user.account_state, "review");
+      await assert.rejects(h.refreshHome(userId), /Unauthorized/);
+      await change(admin, userId, "reinstate");
+      assert.equal(await canCreateSession(sql, userId), true);
+      await assert.rejects(h.changeWorkerState(admin, suspend), /ACCOUNT_STATE_CHANGED/);
+      assert.deepEqual((await queue.read(owner)).attempt, attempt);
+      assert.deepEqual(await retained(userId), before);
+      assert.deepEqual(await h.exportPayrollCsv(admin, range), payroll);
+      assert.equal(h.pushes.length, pushes);
+      const events = await audit();
+      assert.deepEqual(events.slice(0, originalAudit.length), originalAudit);
+      const decisions = events.slice(originalAudit.length);
+      assert.deepEqual(decisions.map((event) => JSON.parse(event.detail).action), ["suspend", "archive", "restore", "reinstate"]);
+      assert.equal(JSON.parse(decisions[0].detail).reason, "temporary_absence");
+      for (const event of decisions) {
+        const detail = JSON.parse(event.detail);
+        assert.equal(event.user_id, admin);
+        assert.equal(event.tenant_id, tenant);
+        assert.equal(event.kind, "account_lifecycle");
+        assert.equal(detail.target, userId);
+        assert.ok(event.created_at && detail.previous && detail.next && detail.reason);
+      }
+    });
+  }
+  await t.test("competing administrators cannot suspend both active administrators", async () => {
+    const caller = "htn_admin";
+    const peer = await create(caller);
+    await h.setWorkerRole(caller, { userId: peer, role: "admin" });
+    const suspendPeer = await request(caller, peer, "suspend");
+    const suspendCaller = await request(peer, caller, "suspend");
+    const results = await Promise.allSettled([
+      h.changeWorkerState(caller, suspendPeer),
+      h.changeWorkerState(peer, suspendCaller),
+    ]);
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+    const active = await sql`select user_id from profiles where tenant_id=1 and role='admin' and active`;
+    assert.equal(active.length, 1);
+    const survivor = active[0].user_id;
+    await assert.rejects(change(survivor, survivor, "archive"), /SELF_ACCOUNT_ACTION/);
+    await assert.rejects(h.setWorkerRole(survivor, { userId: survivor, role: "employee" }), /yourself/);
+    assert.equal((await sql`select user_id from profiles where tenant_id=1 and role='admin' and active`).length, 1);
+  });
+
+  await t.test("failed audit rolls back state and session changes", async () => {
+    const admin = "acme_admin";
+    const userId = await create(admin);
+    await session(userId);
+    const before = await request(admin, userId, "suspend");
+    await pg.exec("alter table activity_logs add check (kind <> 'account_lifecycle') not valid");
+    await assert.rejects(h.changeWorkerState(admin, before), { code: "23514" });
+    assert.deepEqual(await request(admin, userId, "suspend"), before);
+    assert.equal((await sql`select id from "session" where "userId"=${userId}`).length, 1);
   });
 });

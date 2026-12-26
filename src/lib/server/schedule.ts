@@ -1,4 +1,4 @@
-import { requireMember, requireSite } from "./access.ts";
+import { requireActiveMember, requireSite } from "./access.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, withTransaction } from "@/lib/db";
@@ -302,7 +302,7 @@ export const bulkAssignSite = createServerFn({ method: "POST" })
       const notificationsToSend: { userId: string; body: string }[] = [];
 
       for (const userId of data.userIds) {
-        await requireMember(tx, context.tenantId, userId);
+        await requireActiveMember(tx, context.tenantId, userId);
         // Find existing assignments overlapping with this date range
         const existing = await tx<{ id: number; site_id: number; site_name: string }>`
           select a.id, a.site_id, s.name as site_name
@@ -389,7 +389,7 @@ export const publishAssignments = createServerFn({ method: "POST" })
         from assignments a
         join profiles p on p.user_id = a.user_id
         join sites s on s.id = a.site_id
-        where a.tenant_id = ${context.tenantId} and a.status = 'draft'
+        where a.tenant_id = ${context.tenantId} and a.status = 'draft' and p.active
           and a.start_date <= ${data.date}::date
           and a.end_date >= ${data.date}::date
           and (${data.siteId === undefined} or a.site_id = ${data.siteId ?? 0})
@@ -480,43 +480,43 @@ export const upsertAssignment = createServerFn({ method: "POST" })
     const task = data.task?.trim() || null;
     const notes = data.notes?.trim() || null;
     const status = data.asDraft ? "draft" : "published";
-    const sql = await getSql();
+    return withTransaction(async (sql) => {
+      await requireActiveMember(sql, context.tenantId, data.userId);
+      await requireSite(sql, context.tenantId, data.siteId);
+      if (data.id) {
+        const updated = await sql`update assignments set
+          user_id = ${data.userId},
+          site_id = ${data.siteId},
+          task = ${task},
+          notes = ${notes},
+          status = ${status},
+          start_date = ${data.startDate}::date,
+          end_date = ${data.endDate}::date,
+          updated_at = now()
+          where tenant_id = ${context.tenantId} and id = ${data.id} returning id`;
+        if (!updated.length) throw new Error("ASSIGNMENT_NOT_FOUND");
 
-    await requireMember(sql, context.tenantId, data.userId);
-    await requireSite(sql, context.tenantId, data.siteId);
-    if (data.id) {
-      const updated = await sql`update assignments set
-        user_id = ${data.userId},
-        site_id = ${data.siteId},
-        task = ${task},
-        notes = ${notes},
-        status = ${status},
-        start_date = ${data.startDate}::date,
-        end_date = ${data.endDate}::date,
-        updated_at = now()
-        where tenant_id = ${context.tenantId} and id = ${data.id} returning id`;
-      if (!updated.length) throw new Error("ASSIGNMENT_NOT_FOUND");
+        await sql`
+          insert into activity_logs (user_id, kind, detail)
+          values (${context.userId}, 'assignment_edit', ${`Edited assignment #${data.id}`})`;
+      } else {
+        await sql`insert into assignments (user_id, site_id, task, notes, status, start_date, end_date, assigned_by, updated_at)
+          values (${data.userId}, ${data.siteId}, ${task}, ${notes}, ${status}, ${data.startDate}::date, ${data.endDate}::date, ${context.userId}, now())`;
 
-      await sql`
-        insert into activity_logs (user_id, kind, detail)
-        values (${context.userId}, 'assignment_edit', ${`Edited assignment #${data.id}`})`;
-    } else {
-      await sql`insert into assignments (user_id, site_id, task, notes, status, start_date, end_date, assigned_by, updated_at)
-        values (${data.userId}, ${data.siteId}, ${task}, ${notes}, ${status}, ${data.startDate}::date, ${data.endDate}::date, ${context.userId}, now())`;
+        await sql`
+          insert into activity_logs (user_id, kind, detail)
+          values (${context.userId}, 'assignment_create', ${`Created assignment for user ${data.userId} at site ${data.siteId}`})`;
 
-      await sql`
-        insert into activity_logs (user_id, kind, detail)
-        values (${context.userId}, 'assignment_create', ${`Created assignment for user ${data.userId} at site ${data.siteId}`})`;
-
-      if (status === "published") {
-        const site = await sql<{ name: string }>`select name from sites where tenant_id = ${context.tenantId} and id = ${data.siteId}`;
-        const range =
-          data.endDate !== data.startDate ? `${data.startDate} → ${data.endDate}` : data.startDate;
-        const body = `You are assigned to ${site[0]?.name ?? "a site"} (${range})${task ? ` · ${task}` : ""}${notes ? ` · Note: ${notes}` : ""}`;
-        await notifyAndPush(sql, context.tenantId, [data.userId], "New assignment", body, "assignment");
+        if (status === "published") {
+          const site = await sql<{ name: string }>`select name from sites where tenant_id = ${context.tenantId} and id = ${data.siteId}`;
+          const range =
+            data.endDate !== data.startDate ? `${data.startDate} → ${data.endDate}` : data.startDate;
+          const body = `You are assigned to ${site[0]?.name ?? "a site"} (${range})${task ? ` · ${task}` : ""}${notes ? ` · Note: ${notes}` : ""}`;
+          await notifyAndPush(sql, context.tenantId, [data.userId], "New assignment", body, "assignment");
+        }
       }
-    }
-    return { ok: true };
+      return { ok: true };
+    });
   });
 
 export const setSitePriority = createServerFn({ method: "POST" })

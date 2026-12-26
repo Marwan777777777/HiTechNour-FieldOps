@@ -1,4 +1,5 @@
-import { adminTenant, lockAdminTarget, requireMember, requireSite } from "./access.ts";
+import { accountReasons, decisionReasons, transitions, type AccountChange, type AccountState } from "../account-lifecycle.ts";
+import { adminTenant, lockAdminTarget, requireActiveMember, requireMember, requireSite } from "./access.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, withTransaction, type Sql } from "@/lib/db";
@@ -48,12 +49,12 @@ export const adminOverview = createServerFn({ method: "GET" })
         where tenant_id = ${context.tenantId} and flagged = true and reviewed = false
           and coalesce(flag_reason, '') not in ('off_hours', 'low_accuracy')`,
       sql<{ c: number }>`select count(*)::int as c from profiles
-        where tenant_id = ${context.tenantId} and role = 'employee' and active = false`,
+        where tenant_id = ${context.tenantId} and role = 'employee' and account_state = 'pending'`,
       sql<{ c: number }>`select count(*)::int as c from reports where tenant_id = ${context.tenantId} and status = 'submitted'`,
       sql<{ c: number }>`select count(*)::int as c from leave_requests where tenant_id = ${context.tenantId} and status = 'pending'`,
       sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'review_request'`,
       sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'rejected_punch'`,
-      sql<{ c: number }>`select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'employee' and (pending_device_id is not null or (active = false and not exists (select 1 from checkins c where c.user_id = profiles.user_id)))`,
+      sql<{ c: number }>`select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'employee' and (account_state = 'pending' or (active and pending_device_id is not null))`,
     ]);
 
     // "On site now" and "Today's punches" used to be two separate panels
@@ -122,10 +123,12 @@ export const listFlagged = createServerFn({ method: "GET" })
       pending_device_id: string | null;
       active: boolean;
       device_approved: boolean;
+      account_state: AccountState;
+      token_version: number;
     }>`
-      select user_id, full_name, email, pending_device_id, active, device_approved
+      select user_id, full_name, email, pending_device_id, active, device_approved, account_state, token_version
       from profiles
-      where tenant_id = ${context.tenantId} and role = 'employee' and (pending_device_id is not null or (active = false and not exists (select 1 from checkins c where c.user_id = profiles.user_id)))
+      where tenant_id = ${context.tenantId} and role = 'employee' and (account_state = 'pending' or (active and pending_device_id is not null))
       order by created_at desc`;
     return { flagged, pendingPeople };
   });
@@ -164,10 +167,11 @@ export const listWorkers = createServerFn({ method: "GET" })
       device_approved: boolean;
       pending_device_id: string | null;
       locale: string;
+      account_state: AccountState;
       created_at: string;
     }>`
       select user_id, full_name, email, username, phone, role, active, device_approved, pending_device_id,
-             locale, created_at::text as created_at
+             locale, account_state, created_at::text as created_at
       from profiles
       where tenant_id = ${context.tenantId} and (${data.includeInactive ?? true} or active = true)
         and (
@@ -196,8 +200,8 @@ export const workerDetail = createServerFn({ method: "GET" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     const sql = await getSql();
-    const userRows = await sql<Profile>`select user_id, email, username, full_name, phone, title, role, locale,
-      device_id, pending_device_id, device_approved, device_bound_at, token_version, active, tenant_id
+    const userRows = await sql<Profile & { account_state: AccountState }>`select user_id, email, username, full_name, phone, title, role, locale,
+      device_id, pending_device_id, device_approved, device_bound_at, token_version, active, tenant_id, account_state
       from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
     const user = userRows[0];
     if (!user) throw new Error("NOT_FOUND");
@@ -572,65 +576,60 @@ export const closeOpenShift = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+// Legacy clients have no revision to authorize a lifecycle decision.
 export const setWorkerActive = createServerFn({ method: "POST" })
   .validator((d: { userId: string; active: boolean }) => d)
   .middleware([authMiddleware])
-  .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
-    if (data.userId === context.userId) throw new Error("Cannot deactivate yourself.");
-    return withTransaction(async (sql) => {
-      await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
-      await sql`update profiles set active = ${data.active} where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
-      if (!data.active) {
-        await sql`delete from "session" where "userId" = ${data.userId}`;
-      }
-      await sql`insert into activity_logs (user_id, kind, detail)
-        values (${context.userId}, ${data.active ? "activate" : "deactivate"}, ${data.userId})`;
-      return { ok: true };
-    });
+  .handler(async () => {
+    throw new Error("ACCOUNT_ACTION_RETIRED");
   });
 
 export const deleteWorker = createServerFn({ method: "POST" })
   .validator((d: { userId: string; force?: boolean }) => d)
   .middleware([authMiddleware])
+  .handler(async () => {
+    throw new Error("ACCOUNT_DELETION_DISABLED");
+  });
+
+export const changeWorkerState = createServerFn({ method: "POST" })
+  .validator((data: AccountChange) => data)
+  .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
-    if (data.userId === context.userId) throw new Error("Cannot delete yourself.");
-    return withTransaction(async (sql) => {
-      await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
-      const target = await sql<{ full_name: string }>`
-        select full_name from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
-      if (!target[0]) throw new Error("Worker not found.");
-      const checkinCount = await sql<{ c: number }>`
-        select count(*)::int as c from checkins where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
-      const hasHistory = (checkinCount[0]?.c ?? 0) > 0;
-      if (hasHistory && !data.force) {
-        throw new Error(
-          "HAS_ATTENDANCE_HISTORY: This worker has attendance records and cannot be permanently " +
-            "deleted — deactivate instead to preserve payroll history.",
-        );
+    const { userId: actor, tenantId } = context;
+    const { userId, action, expectedState, expectedVersion } = data;
+    return withTransaction(async (tx) => {
+      await lockAdminTarget(tx, actor, tenantId, userId);
+      if (actor === userId) throw new Error("SELF_ACCOUNT_ACTION");
+      const [target] = await tx<{ account_state: AccountState; token_version: number; role: string }>`
+        select account_state, token_version, role from profiles
+        where tenant_id = ${tenantId} and user_id = ${userId}`;
+      if (target.account_state !== expectedState || target.token_version !== expectedVersion) {
+        throw new Error("ACCOUNT_STATE_CHANGED");
       }
-      // checkins is the one table that does NOT cascade from profiles (by
-      // design, so an unrelated delete elsewhere can never silently wipe
-      // payroll data). A force-delete has to erase it explicitly — this is
-      // the one irreversible step, so it only runs when the admin has
-      // confirmed they want the attendance/payroll history gone too, not
-      // just the worker's access removed.
-      if (hasHistory && data.force) {
-        await sql`delete from checkins where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      const allowed: Partial<Record<AccountChange["action"], AccountState>> = transitions[target.account_state];
+      if (!Object.hasOwn(allowed, action)) throw new Error("INVALID_ACCOUNT_TRANSITION");
+      const next = allowed[action]!;
+      const reasons: readonly string[] = action === "suspend" || action === "archive" || action === "reject"
+        ? decisionReasons[action] : [];
+      if (data.reason !== undefined && !reasons.includes(data.reason)) {
+        throw new Error("INVALID_ACCOUNT_REASON");
       }
-      // worker_skills, assignments, reports, leave_requests, survey_answers,
-      // notifications and push_subscriptions all cascade from profiles/user
-      // via their own FKs.
-      await sql`delete from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
-      await sql`delete from "user" where id = ${data.userId}`;
-      await sql`insert into activity_logs (user_id, kind, detail)
-        values (
-          ${context.userId},
-          ${hasHistory && data.force ? "force_delete_worker" : "delete_worker"},
-          ${`${target[0].full_name} (${data.userId})`}
-        )`;
-      return { ok: true };
+      if (target.role === "admin" && next !== "active") {
+        const [remaining] = await tx<{ count: number }>`
+          select count(*)::int as count from profiles
+          where tenant_id = ${tenantId} and role = 'admin' and active and user_id <> ${userId}`;
+        if (!remaining.count) throw new Error("LAST_ACTIVE_ADMIN");
+      }
+      await tx`update profiles set account_state = ${next}, active = ${next === "active"}, token_version = token_version + 1
+        where tenant_id = ${tenantId} and user_id = ${userId}`;
+      // Revoke even on reinstatement so stale sessions cannot regain access.
+      await tx`delete from "session" where "userId" = ${userId}`;
+      const detail = JSON.stringify({
+        target: userId, previous: target.account_state, next, action, reason: data.reason ?? accountReasons[action],
+      });
+      await tx`insert into activity_logs (tenant_id, user_id, kind, detail)
+        values (${tenantId}, ${actor}, 'account_lifecycle', ${detail})`;
+      return { ok: true, state: next };
     });
   });
 
@@ -746,19 +745,20 @@ export const saveAssignment = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     if (!data.startDate || !data.endDate) throw new Error("Dates required.");
-    const sql = await getSql();
-    await requireSite(sql, context.tenantId, data.siteId);
-    await requireMember(sql, context.tenantId, data.userId);
-    await sql`insert into assignments (user_id, site_id, task, start_date, end_date, assigned_by)
-      values (${data.userId}, ${data.siteId}, ${data.task ?? null}, ${data.startDate}::date, ${data.endDate}::date, ${context.userId})`;
-    await notifyAndPush(
-      sql, context.tenantId,
-      [data.userId],
-      "New assignment",
-      data.task || "You have a new site assignment.",
-      "assignment",
-    );
-    return { ok: true };
+    return withTransaction(async (sql) => {
+      await requireSite(sql, context.tenantId, data.siteId);
+      await requireActiveMember(sql, context.tenantId, data.userId);
+      await sql`insert into assignments (user_id, site_id, task, start_date, end_date, assigned_by)
+        values (${data.userId}, ${data.siteId}, ${data.task ?? null}, ${data.startDate}::date, ${data.endDate}::date, ${context.userId})`;
+      await notifyAndPush(
+        sql, context.tenantId,
+        [data.userId],
+        "New assignment",
+        data.task || "You have a new site assignment.",
+        "assignment",
+      );
+      return { ok: true };
+    });
   });
 
 export const listSkills = createServerFn({ method: "GET" })
