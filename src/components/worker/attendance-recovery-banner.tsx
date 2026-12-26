@@ -124,8 +124,8 @@ export function AttendanceRecoveryBanner({
       return `${t(locale, "attendanceRejected")} ${attendanceErrorCopy(locale, receipt?.code ?? "")}`;
     }
     if (accepted) {
-      return item.attempt.kind === "review" && receipt?.code !== "approved"
-        ? t(locale, "reviewRequestSubmitted")
+      return (item.attempt.kind === "review" || item.attempt.kind === "missed_punch") && receipt?.code !== "approved"
+        ? t(locale, item.attempt.kind === "missed_punch" ? "missedPunchSubmitted" : "reviewRequestSubmitted")
         : t(locale, "acceptedRefreshingHint");
     }
     if (sessionExpired) return t(locale, "attendanceSession");

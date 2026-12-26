@@ -154,6 +154,7 @@ export function AttendanceCard({
   onPrimaryAction,
   onRetryGps,
   onRequestReview,
+  onRequestMissedPunch,
 }: {
   locale: Locale;
   siteCtx: ResolvedWorkerSiteContext;
@@ -173,6 +174,7 @@ export function AttendanceCard({
   onPrimaryAction: () => void;
   onRetryGps: () => void;
   onRequestReview: () => void;
+  onRequestMissedPunch: () => void;
 }) {
   const [mapOpen, setMapOpen] = useState(false);
   const [deniedStepsOpen, setDeniedStepsOpen] = useState(false);
@@ -605,6 +607,17 @@ export function AttendanceCard({
             </button>
           ) : null}
         </div>
+      ) : null}
+
+      {secondaryActions.includes("request_missed_punch") || attendanceState.completedToday || attendanceState.activeShift.confirmed ? (
+        <button
+          type="button"
+          onClick={onRequestMissedPunch}
+          className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-elevated px-3 text-sm font-semibold text-fg"
+        >
+          <FileQuestion className="size-4 shrink-0" />
+          <span>{t(locale, "forgotPunch")}</span>
+        </button>
       ) : null}
     </section>
   );

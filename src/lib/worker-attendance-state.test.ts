@@ -470,13 +470,14 @@ describe("resolveWorkerAttendanceState (presentation-only resolver)", () => {
     );
     assert.equal(timeout.cardState, "gps_timeout");
     assert.equal(timeout.primaryAction.kind, "retry_gps");
-    assert.deepEqual(timeout.secondaryActions, ["request_review"]);
+    assert.deepEqual(timeout.secondaryActions, ["request_review", "request_missed_punch"]);
 
     const outside = resolveWorkerAttendanceState(
       makeInput({ pos: makePos(10), distanceMeters: 400 }),
     );
     assert.equal(outside.cardState, "outside_geofence");
     assert.equal(outside.primaryAction.kind, "retry_gps");
+    assert.deepEqual(outside.secondaryActions, ["request_missed_punch"]);
 
     const completed = resolveWorkerAttendanceState(
       makeInput({
@@ -503,6 +504,6 @@ describe("resolveWorkerAttendanceState (presentation-only resolver)", () => {
     assert.equal(completed.isUnassignedWorker, true);
     assert.equal(completed.gps.isStale, true);
     assert.equal(completed.cardState, "ready_check_in");
-    assert.deepEqual(completed.secondaryActions, ["retry_gps"]);
+    assert.deepEqual(completed.secondaryActions, ["retry_gps", "request_missed_punch"]);
   });
 });

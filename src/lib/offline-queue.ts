@@ -1,11 +1,13 @@
 import type { CheckinPayload } from "./server/checkin-engine.ts";
 import type { SubmitAttendanceRequestData } from "./server/attendance-request.ts";
+import type { SubmitMissedPunchData } from "./server/missed-punch.ts";
 
 export type Owner = { tenantId: number; userId: string };
 export type Attempt = Owner & Action;
 export type Action =
   | { kind: "punch"; payload: CheckinPayload }
-  | { kind: "review"; payload: SubmitAttendanceRequestData };
+  | { kind: "review"; payload: SubmitAttendanceRequestData }
+  | { kind: "missed_punch"; payload: SubmitMissedPunchData };
 export type Receipt = {
   clientEventId: string;
   outcome: "accepted" | "rejected" | "retry";

@@ -60,6 +60,7 @@ export type PrimaryActionKind =
 export type SecondaryActionKind =
   | "retry_gps"
   | "request_review"
+  | "request_missed_punch"
   | "retry_sync"
   | "dismiss_rejection";
 
@@ -161,7 +162,7 @@ export type WorkerAttendancePresentation = {
   sync: {
     state: SyncPresentationState;
     queuedType: "check_in" | "check_out" | null;
-    queuedKind: "punch" | "review" | null;
+    queuedKind: "punch" | "review" | "missed_punch" | null;
     queuedSiteId: number | null;
     savedAt: number | null;
     rejectionCode: string | null;
@@ -200,7 +201,7 @@ function resolveSyncState(
     if (rejected) {
       state = "rejected";
     } else if (accepted) {
-      state = item.attempt.kind === "review" && receipt.code !== "approved"
+      state = (item.attempt.kind === "review" || item.attempt.kind === "missed_punch") && receipt.code !== "approved"
         ? "review_submitted" : "accepted_refreshing";
     } else if (receipt?.code === "SESSION") {
       state = "session_expired";
@@ -518,7 +519,7 @@ export function resolveWorkerAttendanceState(
       "gps_timeout",
       "danger",
       { kind: "retry_gps", disabled: false },
-      ["request_review"],
+      ["request_review", "request_missed_punch"],
       { isBlockedOrRecovering: true, showGpsReadyBadge: false },
     );
   }
@@ -543,7 +544,10 @@ export function resolveWorkerAttendanceState(
         kind: isCheckout ? "punch_check_out" : "punch_check_in",
         disabled: queue.blocked,
       },
-      gps.isStale || gpsAdvisory.state !== "ready" ? ["retry_gps"] : [],
+      [
+        ...(gps.isStale || gpsAdvisory.state !== "ready" ? (["retry_gps"] as const) : []),
+        "request_missed_punch",
+      ],
       {
         isBlockedOrRecovering: false,
         showGpsReadyBadge: gpsAdvisory.state === "ready" && !gps.isStale && !queue.blocked,
@@ -581,7 +585,7 @@ export function resolveWorkerAttendanceState(
     "outside_geofence",
     "danger",
     { kind: "retry_gps", disabled: false },
-    [],
+    ["request_missed_punch"],
     { isBlockedOrRecovering: false, showGpsReadyBadge: false },
   );
 }

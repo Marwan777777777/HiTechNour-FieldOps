@@ -7,6 +7,7 @@ import { getDailyHours, getMonthlyAttendance, overviewRoster } from "./attendanc
 import { requireAdmin, requireDesk } from "./admin-guard";
 import { notifyAndPush } from "./notify";
 import { PAYROLL_CAP_HOURS, parseGoogleMapsUrl, STALE_SHIFT_HOURS } from "@/lib/geo";
+import { executeDecideMissedPunch } from "./missed-punch.ts";
 import { loadTodayPunches } from "./today-punches";
 import type { Profile, Site } from "./types";
 
@@ -52,7 +53,7 @@ export const adminOverview = createServerFn({ method: "GET" })
         where tenant_id = ${context.tenantId} and role in ('employee', 'manager', 'senior') and account_state = 'pending'`,
       sql<{ c: number }>`select count(*)::int as c from reports where tenant_id = ${context.tenantId} and status = 'submitted'`,
       sql<{ c: number }>`select count(*)::int as c from leave_requests where tenant_id = ${context.tenantId} and status = 'pending'`,
-      sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'review_request'`,
+      sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') in ('review_request', 'missed_punch')`,
       sql<{ c: number }>`select count(*)::int as c from attendance_requests where tenant_id = ${context.tenantId} and status = 'pending' and coalesce(request_kind, 'review_request') = 'rejected_punch'`,
       sql<{ c: number }>`select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role in ('employee', 'manager', 'senior') and (account_state = 'pending' or (active and pending_device_id is not null))`,
     ]);
@@ -1472,7 +1473,7 @@ export const reverseManualAttendance = createServerFn({ method: "POST" })
   });
 
 export const listAttendanceRequests = createServerFn({ method: "GET" })
-  .validator((d: { status?: "pending" | "approved" | "rejected"; requestKind?: "review_request" | "rejected_punch" | "all" }) => d)
+  .validator((d: { status?: "pending" | "approved" | "rejected"; requestKind?: "review_request" | "rejected_punch" | "missed_punch" | "all" }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireDesk(context.userId);
@@ -1560,6 +1561,9 @@ export async function executeReviewAttendanceRequest(
     const req = rows[0];
     if (!req) throw new Error("REQUEST_NOT_FOUND");
     denySelfApproval(adminUserId, req.user_id);
+    if (req.request_kind === "missed_punch") {
+      return executeDecideMissedPunch(tx as unknown as Sql, adminUserId, data);
+    }
     if (req.request_kind && req.request_kind !== "review_request") {
       throw new Error("INVALID_REQUEST_KIND: Only review requests can be reviewed by admin.");
     }
