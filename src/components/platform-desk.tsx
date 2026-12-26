@@ -36,8 +36,14 @@ import {
 } from "@/lib/server/contracts";
 import {
   addManualRevision,
+  approveManualRevision,
   createIncident,
   createManual,
+  listIncidents,
+  listManuals,
+  openIncident,
+  openManualRevision,
+  resolveIncident,
   searchKnowledge,
 } from "@/lib/server/knowledge";
 import { cairoDate } from "@/lib/geo";
@@ -293,34 +299,169 @@ export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
   );
 }
 
+function incidentLabel(locale: Locale, status: string) {
+  if (status === "verified") return t(locale, "verifiedRemedy");
+  if (status === "unresolved") return t(locale, "unresolvedIncident");
+  return status;
+}
+
 export function KnowledgeDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
+  const qc = useQueryClient();
   const [q, setQ] = useState("");
+  const [language, setLanguage] = useState<"" | "en" | "ar">("");
+  const [kind, setKind] = useState<"all" | "manual" | "incident">("all");
   const [title, setTitle] = useState("");
   const [model, setModel] = useState("");
+  const [body, setBody] = useState("");
+  const [firmware, setFirmware] = useState("");
+  const [section, setSection] = useState("");
+  const [pageRef, setPageRef] = useState("");
+  const [sourceFile, setSourceFile] = useState("");
+  const [manualLanguage, setManualLanguage] = useState<"en" | "ar">("en");
+  const [accessScope, setAccessScope] = useState<"internal" | "restricted">("internal");
   const [symptom, setSymptom] = useState("");
+  const [errorCode, setErrorCode] = useState("");
+  const [softwareVersion, setSoftwareVersion] = useState("");
+  const [observations, setObservations] = useState("");
+  const [relatedTaskId, setRelatedTaskId] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [openManual, setOpenManual] = useState<Awaited<ReturnType<typeof openManualRevision>> | null>(null);
+  const [openCase, setOpenCase] = useState<Awaited<ReturnType<typeof openIncident>> | null>(null);
   const results = useQuery({
-    queryKey: ["knowledge", q],
-    queryFn: () => searchKnowledge({ data: { q } }),
+    queryKey: ["knowledge", q, language, kind],
+    queryFn: () => searchKnowledge({ data: { q, language, kind } }),
     enabled: q.trim().length > 0,
   });
+  const catalog = useQuery({ queryKey: ["knowledge-manuals"], queryFn: () => listManuals() });
+  const incidents = useQuery({ queryKey: ["knowledge-incidents"], queryFn: () => listIncidents({ data: {} }) });
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["knowledge"] });
+    qc.invalidateQueries({ queryKey: ["knowledge-manuals"] });
+    qc.invalidateQueries({ queryKey: ["knowledge-incidents"] });
+  };
+  const openRevision = (revisionId: number) =>
+    openManualRevision({ data: { revisionId } }).then((row) => { setOpenCase(null); setOpenManual(row); }).catch(fail);
+  const openCaseRecord = (incidentId: number) =>
+    openIncident({ data: { incidentId } }).then((row) => { setOpenManual(null); setOpenCase(row); }).catch(fail);
   return (
     <div className="grid gap-4">
       <Panel>
         <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "knowledge")}</h2>
         <input className="h-11 w-full rounded-lg border border-line bg-elevated px-3 text-sm" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t(locale, "searchKnowledge")} />
+        <div className="mt-2 flex flex-wrap gap-2">
+          <select className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={language} onChange={(e) => setLanguage(e.target.value as "" | "en" | "ar")}>
+            <option value="">{t(locale, "filterAll")}</option>
+            <option value="en">EN</option>
+            <option value="ar">AR</option>
+          </select>
+          <select className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={kind} onChange={(e) => setKind(e.target.value as "all" | "manual" | "incident")}>
+            <option value="all">{t(locale, "filterAll")}</option>
+            <option value="manual">{t(locale, "manuals")}</option>
+            <option value="incident">{t(locale, "incidents")}</option>
+          </select>
+        </div>
         <p className="mt-2 text-sm text-muted">{t(locale, "rowCount")}: {results.data?.count ?? 0}</p>
-        <ul className="mt-2 grid gap-1 text-sm">
-          {(results.data?.manuals ?? []).map((m) => <li key={m.revision_id}>{m.product_model} · {m.title} · r{m.revision}</li>)}
-          {(results.data?.incidents ?? []).map((i) => <li key={i.id}>{i.error_code || i.symptom} · {i.resolution_status}</li>)}
+        {(results.data?.count ?? 0) === 0 && q.trim() ? <Empty>{t(locale, "noKnowledgeResults")}</Empty> : null}
+        <ul className="mt-2 grid gap-2 text-sm">
+          {(results.data?.manuals ?? []).map((m) => (
+            <li key={m.revision_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2">
+              <span>{t(locale, "officialManual")} · {m.product_model} · {m.title} · r{m.revision}{m.section ? ` · ${m.section}` : ""}{m.page_ref ? ` · ${t(locale, "pageRef")} ${m.page_ref}` : ""}</span>
+              <Button className="min-h-11" variant="outline" onClick={() => openRevision(m.revision_id)}>{t(locale, "openCitation")}</Button>
+            </li>
+          ))}
+          {(results.data?.incidents ?? []).map((i) => (
+            <li key={i.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2">
+              <span>{t(locale, "fieldExperience")} · {i.error_code || i.symptom} · {incidentLabel(locale, i.resolution_status)}</span>
+              <Button className="min-h-11" variant="outline" onClick={() => openCaseRecord(i.id)}>{t(locale, "openCitation")}</Button>
+            </li>
+          ))}
+        </ul>
+      </Panel>
+      {openManual ? (
+        <Panel>
+          <h2 className="mb-2 text-start text-lg font-semibold">{openManual.title}</h2>
+          <p className="text-sm text-muted">{t(locale, "officialManual")} · {openManual.product_model} · r{openManual.revision} · {openManual.language}{openManual.firmware_or_software ? ` · ${openManual.firmware_or_software}` : ""}</p>
+          <p className="mt-1 text-sm text-muted">{openManual.section}{openManual.page_ref ? ` · ${t(locale, "pageRef")} ${openManual.page_ref}` : ""}{openManual.source_file ? ` · ${openManual.source_file}` : ""}</p>
+          <p className="mt-3 whitespace-pre-wrap text-sm">{openManual.body}</p>
+        </Panel>
+      ) : null}
+      {openCase ? (
+        <Panel className="grid gap-2">
+          <h2 className="text-start text-lg font-semibold">{openCase.symptom}</h2>
+          <p className="text-sm text-muted">{t(locale, "fieldExperience")} · {incidentLabel(locale, openCase.resolution_status)}</p>
+          <p className="text-sm">{openCase.error_code} · {openCase.product_model} · {openCase.software_version}</p>
+          {openCase.related_task_id ? <p className="text-sm">{t(locale, "relatedTask")}: {openCase.related_task_id}</p> : null}
+          {openCase.observations ? <p className="whitespace-pre-wrap text-sm">{openCase.observations}</p> : null}
+          {openCase.verification_evidence ? <p className="whitespace-pre-wrap text-sm">{openCase.verification_evidence}</p> : null}
+          {!viewOnly && openCase.resolution_status !== "verified" ? (
+            <>
+              <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={evidence} onChange={(e) => setEvidence(e.target.value)} placeholder={t(locale, "verificationEvidence")} />
+              <div className="flex flex-wrap gap-2">
+                <Button className="min-h-11" variant="outline" onClick={() => resolveIncident({ data: { incidentId: openCase.id, status: "resolved", evidence } }).then(() => openCaseRecord(openCase.id)).then(refresh).catch(fail)}>{t(locale, "resolveIncident")}</Button>
+                <Button className="min-h-11" onClick={() => resolveIncident({ data: { incidentId: openCase.id, status: "verified", evidence } }).then(() => openCaseRecord(openCase.id)).then(refresh).catch(fail)}>{t(locale, "verifyIncident")}</Button>
+              </div>
+            </>
+          ) : null}
+        </Panel>
+      ) : null}
+      <Panel>
+        <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "manuals")}</h2>
+        <ul className="grid gap-2 text-sm">
+          {(catalog.data?.manuals ?? []).map((m) => (
+            <li key={m.id} className="flex flex-wrap items-center justify-between gap-2">
+              <span>{m.product_model} · {m.title} · {m.language} · {m.access_scope === "restricted" ? t(locale, "restricted") : t(locale, "internal")}{m.current_revision ? ` · r${m.current_revision}` : ""}</span>
+              {m.current_revision_id ? <Button className="min-h-11" variant="outline" onClick={() => openRevision(m.current_revision_id!)}>{t(locale, "openCitation")}</Button> : null}
+            </li>
+          ))}
+        </ul>
+        {(catalog.data?.drafts ?? []).length > 0 ? (
+          <ul className="mt-3 grid gap-2 text-sm">
+            {catalog.data!.drafts.map((d) => (
+              <li key={d.id} className="flex flex-wrap items-center justify-between gap-2">
+                <span>{t(locale, "draftRevision")} · {d.product_model} · {d.title} · r{d.revision}</span>
+                {!viewOnly ? <Button className="min-h-11" onClick={() => approveManualRevision({ data: { revisionId: d.id } }).then(refresh).catch(fail)}>{t(locale, "approveRevision")}</Button> : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </Panel>
+      <Panel>
+        <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "incidents")}</h2>
+        <ul className="grid gap-2 text-sm">
+          {(incidents.data?.rows ?? []).map((i) => (
+            <li key={i.id} className="flex flex-wrap items-center justify-between gap-2">
+              <span>{i.error_code || i.symptom} · {incidentLabel(locale, i.resolution_status)}</span>
+              <Button className="min-h-11" variant="outline" onClick={() => openCaseRecord(i.id)}>{t(locale, "openCitation")}</Button>
+            </li>
+          ))}
         </ul>
       </Panel>
       {!viewOnly ? (
         <Panel className="grid gap-2">
           <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(locale, "manualTitle")} />
           <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={model} onChange={(e) => setModel(e.target.value)} placeholder={t(locale, "productModel")} />
-          <Button className="min-h-11" onClick={() => createManual({ data: { title, productModel: model } }).then((created) => addManualRevision({ data: { manualId: created.id, body: title, approve: true } })).catch(fail)}>{t(locale, "addManual")}</Button>
+          <textarea className="min-h-24 rounded-lg border border-line bg-elevated px-3 py-2 text-sm" value={body} onChange={(e) => setBody(e.target.value)} placeholder={t(locale, "manualBody")} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={firmware} onChange={(e) => setFirmware(e.target.value)} placeholder={t(locale, "firmwareVersion")} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={section} onChange={(e) => setSection(e.target.value)} placeholder={t(locale, "manualSection")} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={pageRef} onChange={(e) => setPageRef(e.target.value)} placeholder={t(locale, "pageRef")} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={sourceFile} onChange={(e) => setSourceFile(e.target.value)} placeholder={t(locale, "sourceFile")} />
+          <div className="flex flex-wrap gap-2">
+            <select className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={manualLanguage} onChange={(e) => setManualLanguage(e.target.value as "en" | "ar")}>
+              <option value="en">EN</option>
+              <option value="ar">AR</option>
+            </select>
+            <select className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={accessScope} onChange={(e) => setAccessScope(e.target.value as "internal" | "restricted")}>
+              <option value="internal">{t(locale, "internal")}</option>
+              <option value="restricted">{t(locale, "restricted")}</option>
+            </select>
+          </div>
+          <Button className="min-h-11" onClick={() => createManual({ data: { title, productModel: model, language: manualLanguage, accessScope } }).then((created) => addManualRevision({ data: { manualId: created.id, body, firmware, section, pageRef, sourceFile, approve: true } })).then(() => { setTitle(""); setBody(""); refresh(); }).catch(fail)}>{t(locale, "addManual")}</Button>
           <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={symptom} onChange={(e) => setSymptom(e.target.value)} placeholder={t(locale, "incidentSymptom")} />
-          <Button className="min-h-11" variant="outline" onClick={() => createIncident({ data: { symptom, productModel: model } }).then(() => setSymptom("")).catch(fail)}>{t(locale, "addIncident")}</Button>
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={errorCode} onChange={(e) => setErrorCode(e.target.value)} placeholder={t(locale, "errorCode")} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={softwareVersion} onChange={(e) => setSoftwareVersion(e.target.value)} placeholder={t(locale, "softwareVersion")} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={observations} onChange={(e) => setObservations(e.target.value)} placeholder={t(locale, "observations")} />
+          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={relatedTaskId} onChange={(e) => setRelatedTaskId(e.target.value)} placeholder={t(locale, "relatedTask")} />
+          <Button className="min-h-11" variant="outline" onClick={() => createIncident({ data: { symptom, errorCode, productModel: model, softwareVersion, observations, relatedTaskId: relatedTaskId ? Number(relatedTaskId) : null } }).then(() => { setSymptom(""); setErrorCode(""); setObservations(""); refresh(); }).catch(fail)}>{t(locale, "addIncident")}</Button>
         </Panel>
       ) : null}
     </div>
@@ -471,20 +612,59 @@ export function WorkerBoards({ locale }: { locale: Locale }) {
 }
 
 export function WorkerKnowledge({ locale }: { locale: Locale }) {
+  const qc = useQueryClient();
   const [q, setQ] = useState("");
+  const [symptom, setSymptom] = useState("");
+  const [errorCode, setErrorCode] = useState("");
+  const [model, setModel] = useState("");
+  const [openManual, setOpenManual] = useState<Awaited<ReturnType<typeof openManualRevision>> | null>(null);
+  const [openCase, setOpenCase] = useState<Awaited<ReturnType<typeof openIncident>> | null>(null);
   const results = useQuery({
     queryKey: ["worker-knowledge", q],
     queryFn: () => searchKnowledge({ data: { q } }),
     enabled: q.trim().length > 0,
   });
   return (
-    <Panel className="mt-4">
-      <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "knowledge")}</h2>
+    <Panel className="mt-4 grid gap-3">
+      <h2 className="text-start text-lg font-semibold">{t(locale, "knowledge")}</h2>
       <input className="h-11 w-full rounded-lg border border-line bg-elevated px-3 text-sm" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t(locale, "searchKnowledge")} />
-      <ul className="mt-2 grid gap-1 text-sm">
-        {(results.data?.manuals ?? []).map((m) => <li key={m.revision_id}>{m.product_model} · {m.title}</li>)}
-        {(results.data?.incidents ?? []).map((i) => <li key={i.id}>{i.symptom} · {i.resolution_status}</li>)}
+      {(results.data?.count ?? 0) === 0 && q.trim() ? <Empty>{t(locale, "noKnowledgeResults")}</Empty> : null}
+      <ul className="grid gap-2 text-sm">
+        {(results.data?.manuals ?? []).map((m) => (
+          <li key={m.revision_id}>
+            <button type="button" className="w-full rounded-lg border border-line px-3 py-2 text-start" onClick={() => openManualRevision({ data: { revisionId: m.revision_id } }).then((row) => { setOpenCase(null); setOpenManual(row); }).catch(fail)}>
+              {t(locale, "officialManual")} · {m.product_model} · {m.title} · r{m.revision}
+            </button>
+          </li>
+        ))}
+        {(results.data?.incidents ?? []).map((i) => (
+          <li key={i.id}>
+            <button type="button" className="w-full rounded-lg border border-line px-3 py-2 text-start" onClick={() => openIncident({ data: { incidentId: i.id } }).then((row) => { setOpenManual(null); setOpenCase(row); }).catch(fail)}>
+              {t(locale, "fieldExperience")} · {i.symptom} · {incidentLabel(locale, i.resolution_status)}
+            </button>
+          </li>
+        ))}
       </ul>
+      {openManual ? (
+        <div className="rounded-lg border border-line px-3 py-2 text-sm">
+          <p className="font-medium">{openManual.title} · r{openManual.revision}</p>
+          <p className="text-muted">{openManual.section}{openManual.page_ref ? ` · ${t(locale, "pageRef")} ${openManual.page_ref}` : ""}{openManual.source_file ? ` · ${openManual.source_file}` : ""}</p>
+          <p className="mt-2 whitespace-pre-wrap">{openManual.body}</p>
+        </div>
+      ) : null}
+      {openCase ? (
+        <div className="rounded-lg border border-line px-3 py-2 text-sm">
+          <p className="font-medium">{openCase.symptom}</p>
+          <p className="text-muted">{incidentLabel(locale, openCase.resolution_status)}</p>
+          {openCase.observations ? <p className="mt-2 whitespace-pre-wrap">{openCase.observations}</p> : null}
+        </div>
+      ) : null}
+      <div className="grid gap-2">
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={symptom} onChange={(e) => setSymptom(e.target.value)} placeholder={t(locale, "incidentSymptom")} />
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={errorCode} onChange={(e) => setErrorCode(e.target.value)} placeholder={t(locale, "errorCode")} />
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={model} onChange={(e) => setModel(e.target.value)} placeholder={t(locale, "productModel")} />
+        <Button className="min-h-11" variant="outline" onClick={() => createIncident({ data: { symptom, errorCode, productModel: model } }).then(() => { setSymptom(""); setErrorCode(""); qc.invalidateQueries({ queryKey: ["worker-knowledge"] }); }).catch(fail)}>{t(locale, "addIncident")}</Button>
+      </div>
     </Panel>
   );
 }

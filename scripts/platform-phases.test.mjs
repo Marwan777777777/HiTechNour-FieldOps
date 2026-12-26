@@ -234,27 +234,105 @@ test("F02-F10 platform foundation", async (t) => {
 
   await t.test("F10 exact search hides restricted and superseded manuals", async () => {
     const open = await h.createManual("htn_admin", { title: "Controller guide", productModel: "JPS-CTRL" });
-    const first = await h.addManualRevision("htn_admin", { manualId: open.id, body: "Check address jumpers", approve: true });
-    await h.addManualRevision("htn_admin", { manualId: open.id, body: "Updated jumper map JPS-CTRL", approve: true });
+    const first = await h.addManualRevision("htn_admin", {
+      manualId: open.id, body: "Check address jumpers", section: "Power", pageRef: "4", sourceFile: "controller-r1.pdf", approve: true,
+    });
+    const second = await h.addManualRevision("htn_admin", {
+      manualId: open.id, body: "Updated jumper map", firmware: "1.4.2", section: "Network", pageRef: "12",
+      sourceFile: "controller-r2.pdf", approve: true,
+    });
+    const draft = await h.addManualRevision("htn_admin", {
+      manualId: open.id, body: "Unapproved draft jumpers", approve: false,
+    });
+    const arabic = await h.createManual("htn_admin", {
+      title: "دليل المكتب", productModel: "OFFICE-APP", language: "ar",
+    });
+    await h.addManualRevision("htn_admin", {
+      manualId: arabic.id, body: "أعد تشغيل التطبيق بعد ظهور رمز الخطأ", approve: true,
+    });
     const restricted = await h.createManual("htn_admin", {
       title: "Restricted drawing", productModel: "JPS-CTRL", accessScope: "restricted",
     });
-    await h.addManualRevision("htn_admin", { manualId: restricted.id, body: "Restricted JPS-CTRL wiring", approve: true });
+    const restrictedRev = await h.addManualRevision("htn_admin", {
+      manualId: restricted.id, body: "Restricted wiring diagram", approve: true,
+    });
+    await sql`insert into tasks (tenant_id, title) values (1, 'HQ restore'), (2, 'Acme restore')`;
+    const [htnTask] = await sql`select id from tasks where tenant_id = 1 and title = 'HQ restore'`;
+    const [acmeTask] = await sql`select id from tasks where tenant_id = 2 and title = 'Acme restore'`;
     const incident = await h.createIncident("htn_eng", {
       symptom: "Controller unreachable after address change",
       errorCode: "JPS-UNREACH",
       productModel: "JPS-CTRL",
+      softwareVersion: "1.4.2",
+      observations: "Ping fails after address change",
+      relatedTaskId: htnTask.id,
     });
+    const office = await h.createIncident("htn_eng", {
+      symptom: "Office app shows AUTH-LOCK",
+      errorCode: "AUTH-LOCK",
+      productModel: "OFFICE-APP",
+    });
+    await assert.rejects(h.createIncident("htn_eng", {
+      symptom: "Foreign work order", relatedTaskId: acmeTask.id,
+    }), /TASK_NOT_FOUND/);
     const worker = await h.searchKnowledge("htn_eng", { q: "jps-ctrl" });
     assert.equal(worker.manuals.some((m) => m.title === "Restricted drawing"), false);
     assert.equal(worker.manuals.some((m) => m.revision_id === first.id), false);
+    assert.equal(worker.manuals.some((m) => m.revision_id === second.id), true);
+    assert.equal(worker.manuals.some((m) => m.revision_id === draft.id), false);
+    assert.equal(worker.manuals.find((m) => m.revision_id === second.id).page_ref, "12");
     assert.equal(worker.incidents.some((i) => i.id === incident.id), true);
     assert.equal(worker.incidents.find((i) => i.id === incident.id).resolution_status, "unresolved");
+    assert.equal(worker.incidents.find((i) => i.id === incident.id).verified_remedy, false);
+    const partial = await h.searchKnowledge("htn_eng", { q: "jps-ctr" });
+    assert.equal(partial.manuals.some((m) => m.product_model === "JPS-CTRL"), false);
+    const wrong = await h.searchKnowledge("htn_eng", { q: "OTHER-CTRL" });
+    assert.equal(wrong.manuals.length, 0);
+    const wildcard = await h.searchKnowledge("htn_eng", { q: "%" });
+    assert.equal(wildcard.manuals.length, 0);
+    const arabicHit = await h.searchKnowledge("htn_eng", { q: "رمز الخطأ", language: "ar" });
+    assert.equal(arabicHit.manuals.some((m) => m.product_model === "OFFICE-APP"), true);
     const ceo = await h.searchKnowledge("htn_ceo", { q: "JPS-UNREACH" });
     assert.equal(ceo.incidents.length, 1);
+    const ceoRestricted = await h.searchKnowledge("htn_ceo", { q: "jps-ctrl" });
+    assert.equal(ceoRestricted.manuals.some((m) => m.title === "Restricted drawing"), true);
     await assert.rejects(h.openManualRevision("htn_eng", { revisionId: first.id }), /NOT_FOUND/);
+    await assert.rejects(h.openManualRevision("htn_eng", { revisionId: restrictedRev.id }), /FORBIDDEN/);
+    const opened = await h.openManualRevision("htn_eng", { revisionId: second.id });
+    assert.equal(opened.source_file, "controller-r2.pdf");
+    const openedIncident = await h.openIncident("htn_eng", { incidentId: incident.id });
+    assert.equal(openedIncident.related_task_id, htnTask.id);
+    assert.equal(openedIncident.resolution_status, "unresolved");
     const foreign = await h.searchKnowledge("acme_eng", { q: "jps-ctrl" });
     assert.equal(foreign.count, 0);
+    await assert.rejects(h.openIncident("acme_eng", { incidentId: incident.id }), /NOT_FOUND/);
+    await assert.rejects(h.createManual("htn_eng", { title: "Nope", productModel: "X" }), /FORBIDDEN/);
+    await assert.rejects(h.resolveIncident("htn_eng", { incidentId: incident.id, status: "resolved" }), /FORBIDDEN/);
     await assert.rejects(h.resolveIncident("htn_admin", { incidentId: incident.id, status: "verified" }), /VERIFICATION_REQUIRED/);
+    const grant = await h.createGrant("htn_admin", { userId: "htn_inst", grantKind: "knowledge_review" });
+    const reviewer = await h.searchKnowledge("htn_inst", { q: "jps-ctrl" });
+    assert.equal(reviewer.manuals.some((m) => m.title === "Restricted drawing"), true);
+    await h.revokeGrant("htn_admin", { grantId: grant.id });
+    const revoked = await h.searchKnowledge("htn_inst", { q: "jps-ctrl" });
+    assert.equal(revoked.manuals.some((m) => m.title === "Restricted drawing"), false);
+    await assert.rejects(h.openManualRevision("htn_inst", { revisionId: restrictedRev.id }), /FORBIDDEN/);
+    await h.approveManualRevision("htn_admin", { revisionId: draft.id });
+    const afterApprove = await h.searchKnowledge("htn_eng", { q: "jps-ctrl" });
+    assert.equal(afterApprove.manuals.some((m) => m.revision_id === draft.id), true);
+    assert.equal(afterApprove.manuals.some((m) => m.revision_id === second.id), false);
+    await assert.rejects(
+      sql`update manual_revisions set body = 'mutated' where id = ${second.id}`,
+      /MANUAL_REVISION_IMMUTABLE/,
+    );
+    await h.resolveIncident("htn_admin", {
+      incidentId: office.id, status: "verified", evidence: "Unlock confirmed on synthetic tenant",
+    });
+    const verified = await h.openIncident("htn_admin", { incidentId: office.id });
+    assert.equal(verified.verified_remedy, true);
+    const stillOpen = await h.openIncident("htn_eng", { incidentId: incident.id });
+    assert.equal(stillOpen.resolution_status, "unresolved");
+    const listed = await h.listIncidents("htn_ceo", { resolutionStatus: "unresolved" });
+    assert.equal(listed.rows.some((r) => r.id === incident.id), true);
+    assert.equal(listed.rows.some((r) => r.id === office.id), false);
   });
 });
