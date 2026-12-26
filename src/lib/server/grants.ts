@@ -25,6 +25,15 @@ export async function activeGrants(sql: Sql, tenantId: number, userId: string, o
       and starts_on <= ${on}::date and (ends_on is null or ends_on >= ${on}::date)`;
 }
 
+export function grantCoversDepartment(
+  grantDepartmentId: number | null,
+  resourceDepartmentId?: number | null,
+) {
+  if (grantDepartmentId == null) return true;
+  if (resourceDepartmentId == null) return false;
+  return grantDepartmentId === resourceDepartmentId;
+}
+
 export async function hasGrant(
   sql: Sql,
   tenantId: number,
@@ -33,9 +42,25 @@ export async function hasGrant(
   departmentId?: number | null,
 ) {
   const grants = await activeGrants(sql, tenantId, userId);
-  return grants.some(
-    (g) => g.grant_kind === kind && (departmentId == null || g.department_id == null || g.department_id === departmentId),
-  );
+  return grants.some((g) => g.grant_kind === kind && grantCoversDepartment(g.department_id, departmentId));
+}
+
+export async function activeGrantHolders(
+  sql: Sql,
+  tenantId: number,
+  kind: GrantKind,
+  departmentId?: number | null,
+  on = cairoDate(),
+) {
+  const rows = await sql<{ user_id: string; department_id: number | null }>`
+    select distinct g.user_id, g.department_id
+    from scoped_grants g
+    join profiles p on p.tenant_id = g.tenant_id and p.user_id = g.user_id
+    join organizations o on o.id = g.tenant_id
+    where g.tenant_id = ${tenantId} and g.grant_kind = ${kind} and g.revoked_at is null
+      and g.starts_on <= ${on}::date and (g.ends_on is null or g.ends_on >= ${on}::date)
+      and p.active = true and o.status in ('active', 'trial')`;
+  return [...new Set(rows.filter((row) => grantCoversDepartment(row.department_id, departmentId)).map((row) => row.user_id))];
 }
 
 export const listGrants = createServerFn({ method: "GET" })
