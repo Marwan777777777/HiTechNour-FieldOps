@@ -1,0 +1,48 @@
+# F02–F10 foundation
+
+Local implementation on `codex/platform-architecture`. Existing F01.2 temporary passwords, F01.3 self-approval denials, and CEO read access stay in place. No production roster, reporting line or grant was imported. Personal names are not used in authorization.
+
+The later product direction is a project-management platform that keeps field operations. This slice stops at the F02–F10 foundation. It does not add a Zoho, ClickUp, Asana or Monday feature set.
+
+## Landed
+
+| Phase | What landed | Done test |
+| --- | --- | --- |
+| F02 | Departments, teams, dated memberships, reporting lines, reversible archive, unmatched people remain visible to administrators | Worker in two departments and two teams; cycle rejected; archive preview and restore |
+| F03 | Explicit grants. First delegated read is published assignments for authorized departments. CEO and admin keep company-wide reads. A reporting line alone grants nothing | Manager with both department grants sees the assignment; unrelated manager sees zero rows and counts |
+| F04 | Dated approval delegations and last-admin protections already present. Named primary, fallback and recovery role are not seeded | Expired delegation stored; self-delegation rejected |
+| F05 | Structured audit events, record comments, server-side module flags | Disabling projects blocks project reads; audit records the change |
+| F06 | Customers, contacts, quotation revisions, projects, project-site links, nullable project context on assignments and tasks | Two projects share one site; duplicate quote conversion reuses the project |
+| F07 | Username unique inside one organization. Login resolves the stored email from organization context. Existing tenant 1 `@hitechnour.local` credentials stay valid | Same username in two tenants maps to two emails |
+| F08 | Desk navigation for departments, access, projects, contracts, knowledge and platform. CEO remains view-only. Workers can search knowledge from Me | Shell wiring; browser pass still unverified |
+| F09 | Contract case, technical review, staffing request after acceptance. HR payload omits commercial notes. Retries reuse the staffing row | HR sees staffing without prices; unrelated manager denied |
+| F10 | Manual revisions, incidents, permission-filtered exact search. Unresolved incidents stay unresolved. RAG deferred | Restricted and superseded manuals omitted; foreign tenant search empty |
+
+## Owner decisions recorded 26 December 2026
+
+- Approvals and the independent reviewer are the admin account.
+- Roles are chosen inside the application: CEO, manager, senior, and others as needed. Administrators can edit current users.
+- The first project-management slice is tasks and boards. Other areas still matter.
+- No extra grants were invented from these answers. Manager and senior are not yet application roles.
+
+## Still unfinished
+
+1. Which departments and managers participate first, and the confirmed reporting lines. The directory stays empty until an administrator enters units. Pre-sales and Installation are not seeded.
+2. Confirmed HR handoff owners. The staffing grant exists; no person was assigned.
+3. Dual-control privilege increases using a second admin account are not wired yet.
+4. Manager and senior roles, and in-app role editing beyond the current admin, employee and CEO set.
+5. Tasks and boards as the first project-management slice.
+6. Concurrent projects sharing a site: schema allows it; costing and shared-report rules are unconfirmed.
+7. Domain ownership proof and commercial onboarding of a second company.
+8. Multi-employer identity.
+9. Browser administration, hosted sessions and production data.
+
+CEO company-wide reads remain as previously decided. Payroll, live location and sensitive exports stay on the existing desk reads for CEO. No new executive grant was invented.
+
+## Rollback
+
+Disable delegated grants and the new desk tabs. Keep additive tables for reconciliation. Legacy admin, employee and CEO attendance paths are unchanged.
+
+## Verification
+
+See the session report for typecheck, lint and serial PGlite results. Browser administration, hosted sessions, PostgreSQL concurrency and production data remain unverified.

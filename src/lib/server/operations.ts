@@ -2,6 +2,8 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "../auth/middleware.ts";
 import { getSql, withTransaction, type Sql } from "../db.ts";
 import { requireActor, assertAdmin, type Actor } from "./tenant.ts";
+import { canSeeAll } from "./types.ts";
+import { denySelfApproval } from "./access.ts";
 import { storeEvidence } from "./evidence.ts";
 import { cairoDate } from "../geo.ts";
 
@@ -94,7 +96,7 @@ type Expense = Row &
 
 async function sitesFor(sql: Sql, a: Actor, day: string) {
   return sql<Site>`select id,name,address,client,priority,phase,project_status,target_date::text from sites s
- where tenant_id=${a.tenantId} and active and (${a.role === "admin"} or exists(
+ where tenant_id=${a.tenantId} and active and (${canSeeAll(a.role)} or exists(
  select 1 from assignments where tenant_id=s.tenant_id and site_id=s.id and user_id=${a.userId}
  and coalesce(status,'published')='published' and ${day}::date between start_date and end_date)) order by name`;
 }
@@ -121,24 +123,25 @@ export const operations = createServerFn({ method: "GET" })
       actor = await requireActor(sql, context.userId),
       today = cairoDate();
     const { userId: u, tenantId: t } = actor,
-      admin = actor.role === "admin";
+      admin = actor.role === "admin",
+      seeAll = canSeeAll(actor.role);
     const sites = await sitesFor(sql, actor, today),
       ids = "{" + sites.map((s) => s.id).join(",") + "}";
     const [team, items, orders, blocks, reports, expenses, photos, activity] = await Promise.all([
       workforce(sql, t, ids, today),
       quantities(sql, t, ids),
       sql<Order>`select x.id,x.site_id,x.title,x.zone,x.description,x.priority,x.due_date::text,x.status,x.assignee_id,p.full_name engineer,x.completion_notes
- from tasks x join profiles p on p.user_id=x.assignee_id and p.tenant_id=x.tenant_id where x.tenant_id=${t} and x.site_id=any(${ids}::int[]) and (${admin} or x.assignee_id=${u}) and x.status<>'cancelled' order by x.due_date,x.id desc`,
+ from tasks x join profiles p on p.user_id=x.assignee_id and p.tenant_id=x.tenant_id where x.tenant_id=${t} and x.site_id=any(${ids}::int[]) and (${seeAll} or x.assignee_id=${u}) and x.status<>'cancelled' order by x.due_date,x.id desc`,
       sql<Block>`select id,site_id,title,description,category,responsible,priority,raised_on::text,expected::text,affected,status,resolution,photo_id from site_blockers where tenant_id=${t} and site_id=any(${ids}::int[]) order by id desc`,
-      sql<Report>`select id,site_id,user_id,day::text,version,status,feedback,snapshot,photo_id from site_reports where tenant_id=${t} and (${admin} or user_id=${u}) order by day desc,id desc`,
+      sql<Report>`select id,site_id,user_id,day::text,version,status,feedback,snapshot,photo_id from site_reports where tenant_id=${t} and (${seeAll} or user_id=${u}) order by day desc,id desc`,
       sql<
         Expense & { site_name: string }
       >`select x.id,x.site_id,s.name site_name,x.amount_minor::float8/100 amount,x.description,x.category,x.spent_on::text as day,p.full_name engineer,x.status,x.review_note,x.receipt_photo_id photo_id
- from expenses x join profiles p on p.user_id=x.user_id and p.tenant_id=x.tenant_id join sites s on s.id=x.site_id and s.tenant_id=x.tenant_id where x.tenant_id=${t} and currency='EGP' and (${admin} or x.user_id=${u}) order by x.id desc`,
+ from expenses x join profiles p on p.user_id=x.user_id and p.tenant_id=x.tenant_id join sites s on s.id=x.site_id and s.tenant_id=x.tenant_id where x.tenant_id=${t} and currency='EGP' and (${seeAll} or x.user_id=${u}) order by x.id desc`,
       sql<
         Row & { purpose: string; task_id: number | null; day: string }
-      >`select id,site_id,purpose,task_id,(received_at at time zone 'Africa/Cairo')::date::text as day from evidence_photos where tenant_id=${t} and site_id=any(${ids}::int[]) and (${admin} or user_id=${u}) order by id desc`,
-      admin
+      >`select id,site_id,purpose,task_id,(received_at at time zone 'Africa/Cairo')::date::text as day from evidence_photos where tenant_id=${t} and site_id=any(${ids}::int[]) and (${seeAll} or user_id=${u}) order by id desc`,
+      seeAll
         ? sql<{
             kind: string;
             full_name: string;
@@ -150,6 +153,7 @@ export const operations = createServerFn({ method: "GET" })
     return {
       userId: u,
       admin,
+      seeAll,
       today,
       sites,
       team,
@@ -171,7 +175,7 @@ export const sitePhoto = createServerFn({ method: "GET" })
       a = await requireActor(sql, context.userId);
     const [photo] = await sql<{
       data_url: string;
-    }>`select data_url from evidence_photos where tenant_id=${a.tenantId} and id=${data} and (${a.role === "admin"} or user_id=${a.userId})`;
+    }>`select data_url from evidence_photos where tenant_id=${a.tenantId} and id=${data} and (${canSeeAll(a.role)} or user_id=${a.userId})`;
     if (!photo) throw Error("FORBIDDEN");
     return photo.data_url;
   });
@@ -184,6 +188,7 @@ export const saveOperation = createServerFn({ method: "POST" })
         today = cairoDate(),
         { tenantId: t, userId: u } = actor,
         admin = actor.role === "admin";
+      if (actor.role === "ceo") throw Error("FORBIDDEN");
       const site = (await sitesFor(sql, actor, today)).find((s) => s.id === Number(d.site));
       if (!site || d.owner !== u) throw Error("FORBIDDEN");
       const s = site.id,
@@ -273,6 +278,9 @@ export const saveOperation = createServerFn({ method: "POST" })
         }
         case "reviewExpense": {
           assertAdmin(actor);
+          const [expense] = await sql<{ user_id: string }>`
+            select user_id from expenses where tenant_id=${t} and site_id=${s} and id=${id}`;
+          if (expense) denySelfApproval(u, expense.user_id);
           const status = choice("status", "approved rejected");
           changed(
             await sql`update expenses set status=${status},reviewed_by=${u},reviewed_at=now(),review_note=${field("feedback", status === "rejected")} where tenant_id=${t} and site_id=${s} and id=${id} and status='submitted' returning id`,
@@ -318,6 +326,9 @@ export const saveOperation = createServerFn({ method: "POST" })
         }
         case "reviewReport": {
           assertAdmin(actor);
+          const [report] = await sql<{ user_id: string }>`
+            select user_id from site_reports where tenant_id=${t} and site_id=${s} and id=${id}`;
+          if (report) denySelfApproval(u, report.user_id);
           const status = choice("status", "approved returned");
           changed(
             await sql`update site_reports set status=${status},reviewed_by=${u},reviewed_at=now(),feedback=${field("feedback", status === "returned")} where tenant_id=${t} and site_id=${s} and id=${id} and status='submitted' returning id`,

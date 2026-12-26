@@ -1,26 +1,33 @@
 import { requireActiveMember, lockAdminTarget, requireSite, adminTenant } from "./access.ts";
-import { randomUUID } from "node:crypto";
-import { hashPassword } from "better-auth/crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { createServerFn } from "@tanstack/react-start";
-import { authMiddleware } from "@/lib/auth/middleware";
+import { authMiddleware, sessionMiddleware } from "@/lib/auth/middleware";
 import { getSql, withTransaction } from "@/lib/db";
 import { cairoDate } from "@/lib/geo";
-import { requireAdmin } from "./admin-guard";
+import { requireAdmin, requireDesk } from "./admin-guard";
+import { requireActor } from "./tenant.ts";
 
-function toAuthEmail(username: string) {
-  const value = username.trim().toLowerCase();
-  if (value.includes("@")) return value;
-  return `${value}@hitechnour.local`;
+const TEMP_PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+
+function temporaryPassword() {
+  return Array.from(randomBytes(12), (byte) => TEMP_PASSWORD_ALPHABET[byte % TEMP_PASSWORD_ALPHABET.length]).join("");
+}
+
+function rejectChosenPassword(password: unknown) {
+  if (password !== undefined && password !== null && password !== "") {
+    throw new Error("PASSWORD_NOT_ACCEPTED");
+  }
 }
 
 export const createWorker = createServerFn({ method: "POST" })
   .validator(
     (d: {
       username: string;
-      password: string;
+      password?: string;
       fullName: string;
       phone?: string;
-      role?: "admin" | "employee";
+      role?: "admin" | "employee" | "ceo";
       pendingApproval?: boolean;
     }) => d,
   )
@@ -29,16 +36,26 @@ export const createWorker = createServerFn({ method: "POST" })
     const admin = await requireAdmin(context.userId);
     const username = data.username.trim();
     const fullName = data.fullName.trim();
-    const password = data.password;
+    rejectChosenPassword(data.password);
     if (!username || !fullName) throw new Error("Username and full name are required.");
-    if (password.length < 8) throw new Error("Password must be at least 8 characters.");
-    const email = toAuthEmail(username);
-    const role = data.role === "admin" ? "admin" : "employee";
+    const role = data.role === "admin" || data.role === "ceo" ? data.role : "employee";
     const pending = data.pendingApproval === true;
-    if (pending && role === "admin") throw new Error("INVALID_ACCOUNT_TRANSITION");
+    if (pending && role !== "employee") throw new Error("INVALID_ACCOUNT_TRANSITION");
+    const password = temporaryPassword();
     const hash = await hashPassword(password);
     return withTransaction(async (sql) => {
       if (await adminTenant(sql, context.userId) !== admin.tenant_id) throw new Error("FORBIDDEN");
+      const [org] = await sql<{ slug: string }>`select slug from organizations where id = ${admin.tenant_id}`;
+      const local = username.trim().toLowerCase();
+      const email = local.includes("@")
+        ? local
+        : admin.tenant_id === 1
+          ? `${local}@hitechnour.local`
+          : `${local}@${org?.slug ?? "tenant"}.local`;
+      const takenName = await sql<{ user_id: string }>`
+        select user_id from profiles
+        where tenant_id = ${admin.tenant_id} and lower(trim(username)) = ${local}`;
+      if (takenName[0]) throw new Error("That username is already taken.");
       const taken = await sql<{ id: string }>`select id from "user" where email = ${email}`;
       if (taken[0]) throw new Error("That username is already taken.");
       const id = randomUUID();
@@ -53,21 +70,27 @@ export const createWorker = createServerFn({ method: "POST" })
           ${id}, ${email}, ${username.slice(0, 40)}, ${fullName}, ${data.phone?.trim() || null},
           ${role}, ${!pending}, ${pending ? "pending" : "active"}, ${true}, ${admin.tenant_id}
         )`;
+      await sql`update profiles set must_change_password = true
+        where tenant_id = ${admin.tenant_id} and user_id = ${id}`;
       await sql`insert into activity_logs (user_id, kind, detail)
         values (${context.userId}, ${"create_user"}, ${username})`;
-      return { ok: true, userId: id };
+      return { ok: true, userId: id, temporaryPassword: password };
     });
   });
 
 export const resetWorkerPassword = createServerFn({ method: "POST" })
-  .validator((d: { userId: string; newPassword: string }) => d)
+  .validator((d: { userId: string; newPassword?: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
-    if (data.newPassword.length < 8) throw new Error("Password must be at least 8 characters.");
     return withTransaction(async (sql) => {
       await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
-      const hash = await hashPassword(data.newPassword);
+      rejectChosenPassword(data.newPassword);
+      const [target] = await sql<{ role: string }>`
+        select role from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      if (target?.role === "admin" || target?.role === "ceo") throw new Error("PRIVILEGED_ACCOUNT_RESET");
+      const password = temporaryPassword();
+      const hash = await hashPassword(password);
       const updated = await sql<{ id: string }>`
         update "account" set password = ${hash}, "updatedAt" = now()
         where "userId" = ${data.userId} and "providerId" = 'credential'
@@ -76,16 +99,42 @@ export const resetWorkerPassword = createServerFn({ method: "POST" })
         await sql`insert into "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
           values (${randomUUID()}, ${data.userId}, ${"credential"}, ${data.userId}, ${hash}, now(), now())`;
       }
-      await sql`update profiles set token_version = token_version + 1 where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      await sql`update profiles set token_version = token_version + 1, must_change_password = true
+        where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
       await sql`delete from "session" where "userId" = ${data.userId}`;
       await sql`insert into activity_logs (user_id, kind, detail)
         values (${context.userId}, ${"reset_password"}, ${data.userId})`;
+      return { ok: true, temporaryPassword: password };
+    });
+  });
+
+export const changeOwnPassword = createServerFn({ method: "POST" })
+  .validator((d: { currentPassword: string; newPassword: string }) => d)
+  .middleware([sessionMiddleware])
+  .handler(async ({ context, data }) => {
+    if (data.newPassword.length < 8) throw new Error("Password must be at least 8 characters.");
+    if (data.currentPassword === data.newPassword) throw new Error("PASSWORD_UNCHANGED");
+    return withTransaction(async (sql) => {
+      const actor = await requireActor(sql, context.userId, { allowPasswordChange: true });
+      const [account] = await sql<{ password: string | null }>`
+        select password from "account"
+        where "userId" = ${actor.userId} and "providerId" = 'credential'`;
+      if (!account?.password) throw new Error("PASSWORD_UNAVAILABLE");
+      const matches = await verifyPassword({ hash: account.password, password: data.currentPassword });
+      if (!matches) throw new Error("PASSWORD_MISMATCH");
+      const hash = await hashPassword(data.newPassword);
+      await sql`update "account" set password = ${hash}, "updatedAt" = now()
+        where "userId" = ${actor.userId} and "providerId" = 'credential'`;
+      await sql`update profiles set must_change_password = false, token_version = token_version + 1
+        where tenant_id = ${actor.tenantId} and user_id = ${actor.userId}`;
+      await sql`insert into activity_logs (tenant_id, user_id, kind, detail)
+        values (${actor.tenantId}, ${actor.userId}, ${"password_changed"}, ${actor.userId})`;
       return { ok: true };
     });
   });
 
 export const setWorkerRole = createServerFn({ method: "POST" })
-  .validator((d: { userId: string; role: "admin" | "employee"; title?: string }) => d)
+  .validator((d: { userId: string; role: "admin" | "employee" | "ceo"; title?: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
@@ -95,16 +144,19 @@ export const setWorkerRole = createServerFn({ method: "POST" })
     return withTransaction(async (sql) => {
       await lockAdminTarget(sql, context.userId, context.tenantId, data.userId);
       await requireActiveMember(sql, context.tenantId, data.userId);
-      if (data.role !== "admin") {
+      const [target] = await sql<{ role: string }>`
+        select role from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      if (target?.role === "admin" && data.role !== "admin") {
         const admins = await sql<{ c: number }>`
           select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'admin' and active = true`;
-        const target = await sql<{ role: string }>`select role from profiles where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
-        if (target[0]?.role === "admin" && (admins[0]?.c ?? 0) <= 1) {
-          throw new Error("Cannot demote the last admin.");
-        }
+        if ((admins[0]?.c ?? 0) <= 1) throw new Error("Cannot demote the last admin.");
       }
-      await sql`update profiles set role = ${data.role}, title = ${data.title ?? null}, token_version = token_version + 1
+      await sql`update profiles set role = ${data.role},
+          title = case when ${data.title !== undefined} then ${data.title ?? null} else title end,
+          token_version = token_version + 1
         where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
+      await sql`insert into activity_logs (user_id, kind, detail)
+        values (${context.userId}, ${"set_role"}, ${`${data.userId}:${data.role}`})`;
       return { ok: true };
     });
   });
@@ -112,7 +164,7 @@ export const setWorkerRole = createServerFn({ method: "POST" })
 export const teamRoster = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const today = cairoDate();
     const workers = await sql<{
@@ -228,7 +280,7 @@ export const setSiteSkillNeed = createServerFn({ method: "POST" })
 export const skillCoverage = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const today = cairoDate();
     const rows = await sql<{

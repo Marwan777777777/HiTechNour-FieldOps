@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql } from "@/lib/db";
-import { requireAdmin } from "./admin-guard";
+import { requireAdmin, requireDesk } from "./admin-guard";
 import { notifyAndPush } from "./notify";
 import type { Profile } from "./types";
 
@@ -67,7 +67,7 @@ export const loadAnnouncements = createServerFn({ method: "GET" })
 export const adminListSurveys = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const surveys = await sql<{
       id: number;
@@ -154,7 +154,7 @@ export const createAnnouncement = createServerFn({ method: "POST" })
 export const adminListAnnouncements = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    const admin = await requireAdmin(context.userId);
+    const admin = await requireDesk(context.userId);
     const sql = await getSql();
     const rows = await sql<{
       id: number;

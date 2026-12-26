@@ -25,6 +25,10 @@ export async function requireSite(sql: Sql, tenantId: number, siteId: number) {
   if (!site) throw new Error("SITE_NOT_FOUND");
 }
 
+export function denySelfApproval(actorId: string, subjectId: string) {
+  if (actorId === subjectId) throw new Error("SELF_APPROVAL");
+}
+
 // Must run inside the mutation transaction. Serialize changes to the admin
 // roster, then re-read the caller in case a competing admin just demoted them.
 export async function lockAdminTarget(tx: Sql, caller: string, tenantId: number, target: string) {

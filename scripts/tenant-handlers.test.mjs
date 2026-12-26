@@ -59,8 +59,16 @@ function handlers(pg, sql) {
         }
       },
     },
+    "@tanstack/react-start/server": {
+      getRequest: () => ({
+        headers: { get: (name) => (name === "user-agent" ? "Mozilla/5.0 (Linux; Android 14)" : null) },
+      }),
+    },
     "server/push": { sendWebPush: async (...args) => pushes.push(args) },
-    "better-auth/crypto": { hashPassword: async () => "synthetic" },
+    "better-auth/crypto": {
+      hashPassword: async () => "synthetic",
+      verifyPassword: async ({ password }) => password === "temporary-ok" || password === "synthetic-only",
+    },
     db: { getSql: async () => sql, withTransaction: (fn) => pg.transaction((tx) => fn(toSql(tx))) },
   };
   function load(id) {
@@ -92,7 +100,7 @@ function handlers(pg, sql) {
     pushes,
     ...Object.assign(
       {},
-      ...["admin", "people", "schedule", "comms", "leave", "field", "operations", "attendance-excel"].map(
+      ...["admin", "people", "schedule", "comms", "leave", "field", "operations", "attendance-excel", "device-gate"].map(
         (name) => load("server/" + name),
       ),
     ),
@@ -246,19 +254,20 @@ test("FieldOps tenant boundaries", async (t) => {
     assert.equal((await sql`select id from manual_attendance_audit where tenant_id=2`).length, 2);
   });
   await t.test("account lifecycle checks the target before touching identity tables", async () => {
-    const { userId } = await h.createWorker(b, {
+    const created = await h.createWorker(b, {
       username: "synthetic",
       fullName: "Fixture",
-      password: "synthetic-only",
     });
-    await assert.rejects(h.setWorkerRole(b, { userId: b, role: "employee" }), /yourself/);
+    const { userId } = created;
+    assert.equal(created.temporaryPassword.length >= 8, true);
+    await assert.rejects(h.setWorkerRole(b, { userId: b, role: "employee" }), /cannot demote yourself/);
     await assert.rejects(
       h.resetWorkerPassword(a, { userId, newPassword: "synthetic-only" }),
       /WORKER_NOT_FOUND/,
     );
     await assert.rejects(h.deleteWorker(a, { userId, force: true }), /ACCOUNT_DELETION_DISABLED/);
     assert.equal((await sql`select id from "user" where id=${userId}`).length, 1);
-    await h.resetWorkerPassword(b, { userId, newPassword: "test-reset" });
+    await h.resetWorkerPassword(b, { userId });
     const { user } = await h.workerDetail(b, { userId });
     await h.changeWorkerState(b, {
       userId, action: "suspend", expectedState: "active", expectedVersion: user.token_version,
@@ -451,7 +460,8 @@ async function workspaceFixture(t) {
   await pg.exec(`
     create temporary table organizations (id int primary key, status text, max_gps_accuracy_m int);
     create temporary table profiles (
-      user_id text primary key, tenant_id int, full_name text, role text, active boolean
+      user_id text primary key, tenant_id int, full_name text, role text, active boolean,
+      must_change_password boolean not null default false
     );
     create temporary table sites (
       id int primary key, tenant_id int, name text, address text, active boolean, lat float8, lng float8,
@@ -669,8 +679,9 @@ test("F01.1 lifecycle preserves identity and work across both organizations", as
   const create = async (admin, pendingApproval = false) => {
     const username = randomUUID();
     const { userId } = await h.createWorker(admin, {
-      username, fullName: username, password: "synthetic-only", pendingApproval,
+      username, fullName: username, pendingApproval,
     });
+    await sql`update profiles set must_change_password=false where user_id=${userId}`;
     return userId;
   };
   const request = async (admin, userId, action) => {
@@ -726,7 +737,7 @@ test("F01.1 lifecycle preserves identity and work across both organizations", as
       for (const action of ["suspend", "archive"]) {
         await assert.rejects(change(admin, admin, action), /SELF_ACCOUNT_ACTION/);
       }
-      await assert.rejects(h.setWorkerRole(admin, { userId: admin, role: "employee" }), /yourself/);
+      await assert.rejects(h.setWorkerRole(admin, { userId: admin, role: "employee" }), /cannot demote yourself/);
       await assert.rejects(h.changeWorkerState(pending, await request(admin, rejected, "approve")), /FORBIDDEN/);
       const [count] = await sql`select count(*)::int as n from profiles
         where tenant_id=${tenant} and active and role='admin'`;
@@ -836,7 +847,7 @@ test("F01.1 lifecycle preserves identity and work across both organizations", as
   await t.test("competing administrators cannot suspend both active administrators", async () => {
     const caller = "htn_admin";
     const peer = await create(caller);
-    await h.setWorkerRole(caller, { userId: peer, role: "admin" });
+    await sql`update profiles set role='admin' where user_id=${peer}`;
     const suspendPeer = await request(caller, peer, "suspend");
     const suspendCaller = await request(peer, caller, "suspend");
     const results = await Promise.allSettled([
@@ -848,7 +859,7 @@ test("F01.1 lifecycle preserves identity and work across both organizations", as
     assert.equal(active.length, 1);
     const survivor = active[0].user_id;
     await assert.rejects(change(survivor, survivor, "archive"), /SELF_ACCOUNT_ACTION/);
-    await assert.rejects(h.setWorkerRole(survivor, { userId: survivor, role: "employee" }), /yourself/);
+    await assert.rejects(h.setWorkerRole(survivor, { userId: survivor, role: "employee" }), /cannot demote yourself/);
     assert.equal((await sql`select user_id from profiles where tenant_id=1 and role='admin' and active`).length, 1);
   });
 
@@ -862,4 +873,122 @@ test("F01.1 lifecycle preserves identity and work across both organizations", as
     assert.deepEqual(await request(admin, userId, "suspend"), before);
     assert.equal((await sql`select id from "session" where "userId"=${userId}`).length, 1);
   });
+});
+
+test("F01.2 recovery issues a temporary password and blocks chosen secrets", async (t) => {
+  const { pg, sql } = await setupTenants();
+  t.after(() => pg.close());
+  const h = handlers(pg, sql);
+  await assert.rejects(
+    h.createWorker("htn_admin", { username: "chosen", fullName: "Chosen", password: "synthetic-only" }),
+    /PASSWORD_NOT_ACCEPTED/,
+  );
+  const boss = await h.createWorker("htn_admin", { username: "boss", fullName: "Boss", role: "admin" });
+  assert.equal(boss.temporaryPassword.length >= 8, true);
+  assert.equal((await sql`select role, must_change_password from profiles where user_id=${boss.userId}`)[0].role, "admin");
+  await assert.rejects(h.resetWorkerPassword("htn_admin", { userId: boss.userId }), /PRIVILEGED_ACCOUNT_RESET/);
+  const created = await h.createWorker("htn_admin", { username: "recover-me", fullName: "Recover Me" });
+  assert.equal(created.temporaryPassword.length >= 8, true);
+  assert.equal(
+    (await sql`select must_change_password from profiles where user_id=${created.userId}`)[0].must_change_password,
+    true,
+  );
+  await assert.rejects(h.refreshHome(created.userId), /PASSWORD_CHANGE_REQUIRED/);
+  assert.equal((await h.enforceMobileLogin(created.userId)).ok, true);
+  await assert.rejects(
+    h.resetWorkerPassword("htn_admin", { userId: created.userId, newPassword: "synthetic-only" }),
+    /PASSWORD_NOT_ACCEPTED/,
+  );
+  await assert.rejects(h.resetWorkerPassword("htn_admin", { userId: "htn_admin" }), /PRIVILEGED_ACCOUNT_RESET/);
+  await assert.rejects(h.resetWorkerPassword("acme_admin", { userId: created.userId }), /WORKER_NOT_FOUND/);
+  const issued = await h.resetWorkerPassword("htn_admin", { userId: created.userId });
+  assert.equal(issued.temporaryPassword.length >= 8, true);
+  const audits = await sql`select kind, detail from activity_logs where kind in ('create_user','reset_password','password_changed')`;
+  assert.equal(JSON.stringify(audits).includes(issued.temporaryPassword), false);
+  await assert.rejects(
+    h.changeOwnPassword(created.userId, { currentPassword: "wrong-password", newPassword: "permanent-ok" }),
+    /PASSWORD_MISMATCH/,
+  );
+  await h.changeOwnPassword(created.userId, { currentPassword: "temporary-ok", newPassword: "permanent-ok" });
+  assert.equal(
+    (await sql`select must_change_password from profiles where user_id=${created.userId}`)[0].must_change_password,
+    false,
+  );
+  assert.equal((await h.refreshHome(created.userId)).me.user_id, created.userId);
+  await t.test("foreign denial leaves credentials unchanged", async () => {
+    const before = await sql`select password from "account" where "userId"=${created.userId}`;
+    await assert.rejects(h.resetWorkerPassword("acme_admin", { userId: created.userId }), /WORKER_NOT_FOUND/);
+    assert.deepEqual(await sql`select password from "account" where "userId"=${created.userId}`, before);
+  });
+});
+
+test("F01.3 admins can grant roles and still cannot approve their own requests", async (t) => {
+  const { pg, sql } = await setupTenants();
+  t.after(() => pg.close());
+  const h = handlers(pg, sql);
+  const created = await h.createWorker("htn_admin", { username: "grant-me", fullName: "Grant Me" });
+  await sql`update profiles set must_change_password=false where user_id=${created.userId}`;
+  await h.setWorkerRole("htn_admin", { userId: created.userId, role: "ceo" });
+  assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "ceo");
+  await assert.rejects(h.setWorkerRole("acme_admin", { userId: created.userId, role: "admin" }), /WORKER_NOT_FOUND/);
+  await h.setWorkerRole("htn_admin", { userId: created.userId, role: "employee" });
+  assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "employee");
+
+  await sql`insert into leave_requests(user_id,kind,start_date,end_date,status) values ('htn_admin','annual','2026-03-11','2026-03-11','pending')`;
+  const [ownLeave] = await sql`select id, status from leave_requests where user_id='htn_admin' and start_date='2026-03-11'`;
+  await assert.rejects(h.reviewLeave("htn_admin", { id: ownLeave.id, status: "approved" }), /SELF_APPROVAL/);
+  assert.equal((await sql`select status from leave_requests where id=${ownLeave.id}`)[0].status, "pending");
+
+  await sql`insert into leave_requests(user_id,kind,start_date,end_date,status) values (${created.userId},'annual','2026-03-12','2026-03-12','pending')`;
+  const [workerLeave] = await sql`select id from leave_requests where user_id=${created.userId}`;
+  await h.reviewLeave("htn_admin", { id: workerLeave.id, status: "approved" });
+  assert.equal((await sql`select status from leave_requests where id=${workerLeave.id}`)[0].status, "approved");
+  await assert.rejects(h.reviewLeave("htn_admin", { id: workerLeave.id, status: "denied" }), /Not found/);
+});
+
+test("CEO can read company records and cannot write", async (t) => {
+  const { pg, sql } = await setupTenants();
+  t.after(() => pg.close());
+  const h = handlers(pg, sql);
+  await sql`insert into profiles (user_id, full_name, role, active, tenant_id)
+    values ('htn_ceo', 'HTN CEO', 'ceo', true, 1)`;
+  assert.equal((await h.listWorkers("htn_ceo")).total, 3);
+  assert.equal((await h.adminOverview("htn_ceo")).flagged >= 0, true);
+  await h.adminListLeave("htn_ceo");
+  await h.liveMap("htn_ceo");
+  await h.exportPayrollCsv("htn_ceo", { from: "2026-03-10", to: "2026-03-10" });
+  const listed = await h.listWorkers("htn_ceo", { q: "Acme" });
+  assert.equal(JSON.stringify(listed).includes("Acme"), false);
+  await assert.rejects(h.createWorker("htn_ceo", { username: "nope", fullName: "Nope" }), /FORBIDDEN/);
+  await assert.rejects(h.setWorkerRole("htn_ceo", { userId: "htn_eng", role: "admin" }), /FORBIDDEN/);
+  await assert.rejects(h.reviewLeave("htn_ceo", { id: 1, status: "approved" }), /FORBIDDEN/);
+  await assert.rejects(h.listWorkers("htn_eng"), /FORBIDDEN/);
+  assert.equal((await h.enforceMobileLogin("htn_ceo")).role, "ceo");
+  const ops = await h.operations("htn_ceo");
+  assert.equal(ops.seeAll, true);
+  assert.equal(ops.admin, false);
+  assert.ok(ops.sites.length > 0);
+  await assert.rejects(
+    h.saveOperation("htn_ceo", {
+      owner: "htn_ceo",
+      site: String(ops.sites[0].id),
+      action: "block",
+      title: "CEO write",
+      responsible: "Owner",
+      category: "other",
+      priority: "normal",
+    }),
+    /FORBIDDEN/,
+  );
+  await assert.rejects(
+    h.checkInOut("htn_ceo", {
+      siteId: ops.sites[0].id,
+      lat: 30,
+      lng: 31,
+      deviceId: "ceo-phone",
+      type: "check_in",
+      clientEventId: randomUUID(),
+    }),
+    /FORBIDDEN/,
+  );
 });

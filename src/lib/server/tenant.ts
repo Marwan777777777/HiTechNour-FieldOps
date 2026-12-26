@@ -119,7 +119,7 @@ export async function canCreateSession(sql: Sql, userId: string) {
 export type Actor = {
   userId: string;
   tenantId: number;
-  role: "admin" | "employee";
+  role: "admin" | "employee" | "ceo";
   fullName: string;
   maxGpsAccuracyM: number;
 };
@@ -129,17 +129,22 @@ export type Actor = {
  * suspended/cancelled tenants. Use this (not a bare profile lookup) in every
  * tenant-aware endpoint, and scope queries by `actor.tenantId`.
  */
-export async function requireActor(sql: Sql, userId: string): Promise<Actor> {
+export async function requireActor(
+  sql: Sql,
+  userId: string,
+  options: { allowPasswordChange?: boolean } = {},
+): Promise<Actor> {
   const rows = await sql<{
     user_id: string;
     tenant_id: number;
-    role: "admin" | "employee";
+    role: "admin" | "employee" | "ceo";
     full_name: string;
     active: boolean;
+    must_change_password: boolean;
     org_status: TenantStatus;
     max_gps_accuracy_m: number;
   }>`
-    select p.user_id, p.tenant_id, p.role, p.full_name, p.active,
+    select p.user_id, p.tenant_id, p.role, p.full_name, p.active, p.must_change_password,
            o.status as org_status, o.max_gps_accuracy_m
     from profiles p join organizations o on o.id = p.tenant_id
     where p.user_id = ${userId}`;
@@ -148,6 +153,9 @@ export async function requireActor(sql: Sql, userId: string): Promise<Actor> {
   if (!r.active) throw new TenantError("ACCOUNT_PENDING");
   if (r.org_status === "suspended" || r.org_status === "cancelled") {
     throw new TenantError("TENANT_SUSPENDED");
+  }
+  if (r.must_change_password && !options.allowPasswordChange) {
+    throw new TenantError("PASSWORD_CHANGE_REQUIRED");
   }
   return {
     userId: r.user_id,

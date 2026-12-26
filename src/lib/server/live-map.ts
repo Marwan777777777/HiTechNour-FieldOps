@@ -1,11 +1,12 @@
 import type { Sql } from "../db.ts";
 import { STALE_SHIFT_HOURS } from "../geo.ts";
 import type { Actor } from "./tenant.ts";
+import { canSeeAll, type Role } from "./types.ts";
 
 export type LiveMapEngineer = {
   userId: string;
   fullName: string;
-  role: "admin" | "employee";
+  role: Role;
   title: string | null;
   /** Only populated for admins; field staff get null (contact privacy). */
   phone: string | null;
@@ -40,7 +41,7 @@ type Row = {
   site_id: number;
   user_id: string;
   full_name: string;
-  role: "admin" | "employee";
+  role: Role;
   title: string | null;
   phone: string | null;
   checked_in_at: string;
@@ -92,7 +93,7 @@ export async function loadLiveMap(sql: Sql, actor: Actor, now = new Date()): Pro
       order by c.actual_time asc`,
   ]);
 
-  const isAdmin = actor.role === "admin";
+  const isAdmin = canSeeAll(actor.role);
   const bySite = new Map<number, LiveMapEngineer[]>();
   for (const r of rows) {
     const list = bySite.get(r.site_id) ?? [];

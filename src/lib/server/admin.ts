@@ -1,10 +1,10 @@
 import { accountReasons, decisionReasons, transitions, type AccountChange, type AccountState } from "../account-lifecycle.ts";
-import { adminTenant, lockAdminTarget, requireActiveMember, requireMember, requireSite } from "./access.ts";
+import { adminTenant, denySelfApproval, lockAdminTarget, requireActiveMember, requireMember, requireSite } from "./access.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, withTransaction, type Sql } from "@/lib/db";
 import { getDailyHours, getMonthlyAttendance, overviewRoster } from "./attendance";
-import { requireAdmin } from "./admin-guard";
+import { requireAdmin, requireDesk } from "./admin-guard";
 import { notifyAndPush } from "./notify";
 import { PAYROLL_CAP_HOURS, parseGoogleMapsUrl, STALE_SHIFT_HOURS } from "@/lib/geo";
 import { loadTodayPunches } from "./today-punches";
@@ -13,7 +13,7 @@ import type { Profile, Site } from "./types";
 export const adminOverview = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const roster = await overviewRoster(sql, context.tenantId);
 
@@ -94,7 +94,7 @@ export const adminOverview = createServerFn({ method: "GET" })
 export const listFlagged = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const flagged = await sql<{
       id: number;
@@ -139,6 +139,10 @@ export const reviewCheckin = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
     const sql = await getSql();
+    const [punch] = await sql<{ user_id: string }>`
+      select user_id from checkins where tenant_id = ${context.tenantId} and id = ${data.id}`;
+    if (!punch) throw new Error("NOT_FOUND");
+    denySelfApproval(context.userId, punch.user_id);
     const changed = await sql`update checkins set reviewed = true, reviewed_by = ${context.userId}, reviewed_at = now()
       where tenant_id = ${context.tenantId} and id = ${data.id} returning id`;
     if (!changed.length) throw new Error("NOT_FOUND");
@@ -151,7 +155,7 @@ export const listWorkers = createServerFn({ method: "GET" })
   .validator((d: { q?: string; page?: number; includeInactive?: boolean; pageSize?: number }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const page = Math.max(0, data.page ?? 0);
     const pageSize = Math.min(500, Math.max(1, data.pageSize ?? 30));
@@ -198,7 +202,7 @@ export const workerDetail = createServerFn({ method: "GET" })
   .validator((d: { userId: string; month?: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const userRows = await sql<Profile & { account_state: AccountState }>`select user_id, email, username, full_name, phone, title, role, locale,
       device_id, pending_device_id, device_approved, device_bound_at, token_version, active, tenant_id, account_state
@@ -252,7 +256,7 @@ export const workerAttendanceHistory = createServerFn({ method: "GET" })
   .validator((d: { userId: string; from: string; to: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const punches = await sql<{
       id: number;
@@ -393,7 +397,7 @@ export const workerAttendanceCsv = createServerFn({ method: "GET" })
   .validator((d: { userId: string; from: string; to: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const rows = await sql<{
       actual_time: string;
@@ -447,6 +451,7 @@ export async function executeApproveDevice(
   adminUserId: string,
 ): Promise<{ ok: true; userId: string }> {
   const tenantId = await adminTenant(sql, adminUserId);
+  denySelfApproval(adminUserId, userId);
   // Atomically promote pending device ONLY IF pending_device_id exactly matches expectedDeviceId
   const rows = await sql<{ user_id: string }>`
     update profiles
@@ -507,6 +512,7 @@ export const rejectDevice = createServerFn({ method: "POST" })
     await requireAdmin(context.userId);
     const sql = await getSql();
     await requireMember(sql, context.tenantId, data.userId);
+    denySelfApproval(context.userId, data.userId);
     const rows = await sql`update profiles
       set pending_device_id = null, pending_device_public_key = null, pending_device_webauthn_id = null
       where tenant_id = ${context.tenantId} and user_id = ${data.userId}
@@ -651,7 +657,7 @@ export const forceLogout = createServerFn({ method: "POST" })
 export const listSites = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    const admin = await requireAdmin(context.userId);
+    const admin = await requireDesk(context.userId);
     const sql = await getSql();
     const rows = await sql<Site>`
       select s.id, s.name, s.address, s.lat, s.lng, s.radius_meters, s.active,
@@ -764,7 +770,7 @@ export const saveAssignment = createServerFn({ method: "POST" })
 export const listSkills = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const skills = await sql<{ id: number; name: string }>`select id, name from skills order by name`;
     const workers = await sql<{
@@ -809,7 +815,7 @@ export const setWorkerSkill = createServerFn({ method: "POST" })
 export const adminReports = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const rows = await sql<{
       id: number;
@@ -844,6 +850,10 @@ export const reviewReport = createServerFn({ method: "POST" })
     await requireAdmin(context.userId);
     const status = data.status ?? "reviewed";
     const sql = await getSql();
+    const [report] = await sql<{ user_id: string }>`
+      select user_id from reports where tenant_id = ${context.tenantId} and id = ${data.id}`;
+    if (!report) throw new Error("NOT_FOUND");
+    denySelfApproval(context.userId, report.user_id);
     const changed = await sql`update reports set status = ${status}, reviewed_by = ${context.userId}, reviewed_at = now()
       where tenant_id = ${context.tenantId} and id = ${data.id} returning id`;
     if (!changed.length) throw new Error("NOT_FOUND");
@@ -854,7 +864,7 @@ export const activityLog = createServerFn({ method: "GET" })
   .validator((d: { page?: number }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const page = Math.max(0, data.page ?? 0);
     const pageSize = 40;
@@ -880,7 +890,7 @@ export const exportAttendanceCsv = createServerFn({ method: "GET" })
   .validator((d: { from: string; to: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const rows = await sql<{
       id: number;
@@ -929,7 +939,7 @@ export const exportPayrollCsv = createServerFn({ method: "GET" })
   .validator((d: { from: string; to: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const punches = await sql<{
       user_id: string;
@@ -1109,7 +1119,7 @@ function csvEscape(value: string) {
 export const liveMap = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    const admin = await requireAdmin(context.userId);
+    const admin = await requireDesk(context.userId);
     const sql = await getSql();
     const sites = await sql<{
       id: number;
@@ -1185,7 +1195,7 @@ export const resolveMapsLink = createServerFn({ method: "POST" })
 export const listSiteGroups = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const rows = await sql<{ id: number; name: string; active: boolean }>`
       select id, name, active from site_groups where tenant_id = ${context.tenantId} order by name`;
@@ -1465,7 +1475,7 @@ export const listAttendanceRequests = createServerFn({ method: "GET" })
   .validator((d: { status?: "pending" | "approved" | "rejected"; requestKind?: "review_request" | "rejected_punch" | "all" }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const status = data.status ?? "pending";
     const requestKind = data.requestKind ?? "review_request";
@@ -1549,6 +1559,7 @@ export async function executeReviewAttendanceRequest(
       for update`;
     const req = rows[0];
     if (!req) throw new Error("REQUEST_NOT_FOUND");
+    denySelfApproval(adminUserId, req.user_id);
     if (req.request_kind && req.request_kind !== "review_request") {
       throw new Error("INVALID_REQUEST_KIND: Only review requests can be reviewed by admin.");
     }

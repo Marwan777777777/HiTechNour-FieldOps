@@ -9,6 +9,7 @@ import { cairoDate, PAYROLL_CAP_HOURS } from "../geo.ts";
 import { FieldError, processCheckin } from "./checkin-engine.ts";
 import { getDailyHours, getMonthlyAttendance } from "./attendance.ts";
 import { requireActor } from "./tenant.ts";
+import { canSeeAll } from "./types.ts";
 import { bootstrapLocalAdmin, requireSite } from "./access.ts";
 import { notifyAndPush } from "./notify.ts";
 import { loadTodayPunches } from "./today-punches.ts";
@@ -37,7 +38,8 @@ export {
 async function profileOf(userId: string) {
   const sql = await getSql();
   const rows = await sql<Profile>`select user_id, email, username, full_name, phone, title, role, locale,
-      device_id, pending_device_id, device_approved, device_bound_at, token_version, active, tenant_id
+      device_id, pending_device_id, device_approved, device_bound_at, token_version, active, tenant_id,
+      must_change_password
       from profiles where user_id = ${userId}`;
   return rows[0] ?? null;
 }
@@ -63,8 +65,8 @@ export const bootstrap = createServerFn({ method: "POST" })
       // Deactivated by an admin: stays deactivated. Only an admin can re-activate.
       throw new Error("ACCOUNT_DEACTIVATED");
     }
-    await requireActor(sql, context.userId);
-    if (existing?.role === "admin") {
+    await requireActor(sql, context.userId, { allowPasswordChange: true });
+    if (existing && canSeeAll(existing.role)) {
       // Admin accounts are exempt from employee device-binding gates
       await sql`
         update profiles
@@ -576,7 +578,7 @@ export const loadTeamPunches = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     const me = await profileOf(context.userId);
     if (!me) throw new Error("NO_PROFILE");
-    if (!me.active && me.role !== "admin") throw new Error("ACCOUNT_PENDING");
+    if (!me.active && !canSeeAll(me.role)) throw new Error("ACCOUNT_PENDING");
     const sql = await getSql();
     const today = cairoDate();
     const rows = await loadTodayPunches(sql, today, context.tenantId);

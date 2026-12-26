@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import ExcelJS from "exceljs";
 import { authMiddleware } from "@/lib/auth/middleware";
-import { requireAdmin } from "./admin-guard";
+import { requireDesk } from "./admin-guard";
 import { getSql, type Sql } from "@/lib/db";
 import {
   cairoClock,
@@ -311,7 +311,7 @@ export const exportAttendanceExcel = createServerFn({ method: "GET" })
   .validator((d: { from: string; to: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     const sql = await getSql();
     const wb = await buildAttendanceWorkbook(sql, data.from, data.to, context.tenantId);
     const buffer = await wb.xlsx.writeBuffer();

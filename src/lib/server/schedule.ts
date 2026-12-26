@@ -2,7 +2,7 @@ import { requireActiveMember, requireSite } from "./access.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, withTransaction } from "@/lib/db";
-import { requireAdmin } from "./admin-guard";
+import { requireAdmin, requireDesk } from "./admin-guard";
 import { notifyAndPush } from "./notify";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -80,7 +80,7 @@ export const listSchedule = createServerFn({ method: "GET" })
   .validator((d: { from: string; to: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     if (!DATE.test(data.from) || !DATE.test(data.to)) throw new Error("Invalid date range.");
     const sql = await getSql();
     const rows = await sql<ScheduleRow>`
@@ -103,7 +103,7 @@ export const getDailyAssignmentPlan = createServerFn({ method: "GET" })
   .validator((d: { date: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }): Promise<DailyPlanData> => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     if (!DATE.test(data.date)) throw new Error("Invalid date format.");
     const sql = await getSql();
     const targetDate = data.date;
@@ -565,7 +565,7 @@ export const exportDailyAssignmentSheet = createServerFn({ method: "GET" })
   .validator((d: { date: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    await requireAdmin(context.userId);
+    await requireDesk(context.userId);
     if (!DATE.test(data.date)) throw new Error("Invalid date.");
     const sql = await getSql();
     const targetDate = data.date;

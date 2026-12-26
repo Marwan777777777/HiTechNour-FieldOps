@@ -1,4 +1,8 @@
-export type Role = "admin" | "employee";
+export type Role = "admin" | "employee" | "ceo";
+
+export function canSeeAll(role: Role | string | null | undefined) {
+  return role === "admin" || role === "ceo";
+}
 
 export type Profile = {
   user_id: string;
@@ -19,6 +23,7 @@ export type Profile = {
   pending_device_webauthn_id?: string | null;
   token_version: number;
   active: boolean;
+  must_change_password?: boolean;
   /** Owning organization (migration 0014). */
   tenant_id: number;
 };

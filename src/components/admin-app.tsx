@@ -16,6 +16,12 @@ import {
   ScrollText,
   Sparkles,
   Users,
+  Building2,
+  KeyRound,
+  FolderKanban,
+  FileText,
+  BookOpen,
+  Settings2,
 } from "lucide-react";
 import { Fragment, useMemo, useState, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -70,12 +76,14 @@ import {
   skillCoverage,
   teamRoster,
 } from "@/lib/server/people";
+import type { Role } from "@/lib/server/types";
 import { adminListLeave, reviewLeave } from "@/lib/server/leave";
 import { exportAttendanceExcel } from "@/lib/server/attendance-excel";
 import type { HomeData } from "@/lib/server/field";
 import { Sheet } from "@/components/ui/sheet";
 import { AdminBroadcast } from "./admin-broadcast";
 import { AdminSchedule } from "./admin-schedule";
+import { AccessDesk, ContractDesk, KnowledgeDesk, OrgDesk, PlatformDesk, ProjectDesk } from "./platform-desk";
 import { HoursHeat } from "./hours-heat";
 import { OpsMap } from "./ops-map";
 import { WorkerApp } from "./worker-app";
@@ -97,7 +105,13 @@ type AdminTab =
   | "broadcast"
   | "log"
   | "export"
-  | "field";
+  | "field"
+  | "departments"
+  | "access"
+  | "projects"
+  | "contracts"
+  | "knowledge"
+  | "platform";
 
 interface NavItem {
   id: AdminTab;
@@ -124,8 +138,19 @@ const NAV_SECTIONS: {
     titleKey: "navWorkforce",
     items: [
       { id: "people", label: "people", icon: Users },
+      { id: "departments", label: "departments", icon: Building2 },
+      { id: "access", label: "access", icon: KeyRound },
       { id: "skills", label: "skills", icon: Sparkles },
       { id: "leave", label: "leave", icon: Palmtree },
+    ],
+  },
+  {
+    titleKey: "navPlatform",
+    items: [
+      { id: "projects", label: "projects", icon: FolderKanban },
+      { id: "contracts", label: "contracts", icon: FileText },
+      { id: "knowledge", label: "knowledge", icon: BookOpen },
+      { id: "platform", label: "platform", icon: Settings2 },
     ],
   },
   {
@@ -167,15 +192,6 @@ async function copyText(value: string, okLabel = "Copied") {
   }
 }
 
-function randomPassword() {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-  let out = "";
-  crypto.getRandomValues(new Uint32Array(10)).forEach((n) => {
-    out += chars[n % chars.length];
-  });
-  return out;
-}
-
 export function AdminApp({
   home,
   locale,
@@ -192,7 +208,8 @@ export function AdminApp({
     if (window.localStorage.getItem("htn-home-view") === "attendance") setHomeView("attendance");
   }, []);
   const [moreOpen, setMoreOpen] = useState(false);
-  const moreTabs = ALL_NAV_ITEMS.filter((item) => !MOBILE_PRIMARY.includes(item.id));
+  const viewOnly = home.me.role === "ceo";
+  const moreTabs = ALL_NAV_ITEMS.filter((item) => !MOBILE_PRIMARY.includes(item.id) && !(viewOnly && item.id === "field"));
   const activeInMore = moreTabs.some((item) => item.id === tab);
 
   // Live overview metrics for navigation badges (shares query cache with Overview component)
@@ -233,7 +250,7 @@ export function AdminApp({
               <h3 className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-muted/70">
                 {t(locale, section.titleKey)}
               </h3>
-              {section.items.map((item) => {
+              {section.items.filter((item) => !(viewOnly && item.id === "field")).map((item) => {
                 const Icon = item.icon;
                 const active = tab === item.id;
                 const badge = getBadgeCount(item.id);
@@ -267,6 +284,9 @@ export function AdminApp({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex-1 overflow-auto p-4 pb-24 md:p-6 md:pb-6">
+          {home.me.role === "ceo" ? (
+            <p className="mb-4 text-start text-sm text-muted">{t(locale, "ceoViewOnly")}</p>
+          ) : null}
           {tab === "overview" && <>
             <div className="mb-4 flex gap-1 rounded-xl border border-line bg-surface p-1">
               {(["sites", "attendance"] as const).map((v) => (
@@ -282,22 +302,28 @@ export function AdminApp({
               ))}
             </div>
             {homeView === "sites"
-              ? <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} manage={()=>setTab("sites")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
-              : <Overview locale={locale} onNavigate={setTab} />}
+              ? <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} viewOnly={viewOnly} manage={()=>setTab("sites")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
+              : <Overview locale={locale} onNavigate={setTab} viewOnly={viewOnly} />}
           </>}
           {tab==="workspace"&&<Workspace locale={locale} owner={home.me.user_id} initial={project.site} view={project.view}/>}
-          {tab === "queue" ? <Queue locale={locale} /> : null}
+          {tab === "queue" ? <Queue locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "people" ? <People locale={locale} home={home} /> : null}
-          {tab === "attendance" ? <Attendance locale={locale} /> : null}
-          {tab === "schedule" ? <AdminSchedule locale={locale} /> : null}
-          {tab === "sites" ? <Sites locale={locale} /> : null}
-          {tab === "skills" ? <Skills locale={locale} /> : null}
-          {tab === "reports" ? <Reports locale={locale} /> : null}
-          {tab === "leave" ? <LeaveDesk locale={locale} /> : null}
-          {tab === "broadcast" ? <AdminBroadcast locale={locale} /> : null}
+          {tab === "attendance" ? <Attendance locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "schedule" ? <AdminSchedule locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "sites" ? <Sites locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "skills" ? <Skills locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "reports" ? <Reports locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "leave" ? <LeaveDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "broadcast" ? <AdminBroadcast locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "departments" ? <OrgDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "access" ? <AccessDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "projects" ? <ProjectDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "contracts" ? <ContractDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "knowledge" ? <KnowledgeDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "platform" ? <PlatformDesk locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "log" ? <Log locale={locale} /> : null}
           {tab === "export" ? <ExportTab locale={locale} /> : null}
-          {tab === "field" ? <WorkerApp home={home} locale={locale} onHome={onHome} embedded /> : null}
+          {tab === "field" && !viewOnly ? <WorkerApp home={home} locale={locale} onHome={onHome} embedded /> : null}
         </div>
       </div>
 
@@ -393,9 +419,11 @@ export function AdminApp({
 function Overview({
   locale,
   onNavigate,
+  viewOnly,
 }: {
   locale: Locale;
   onNavigate: (tab: AdminTab) => void;
+  viewOnly: boolean;
 }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["htn-overview"], queryFn: () => adminOverview(), refetchInterval: 15_000 });
@@ -534,6 +562,7 @@ function Overview({
                   {(d.staleShiftsList ?? []).map((stale) => (
                     <div key={stale.user_id} className="flex items-center justify-between gap-2 text-xs">
                       <span className="truncate font-medium text-fg max-w-[140px]">{stale.full_name}</span>
+                      {viewOnly ? null : (
                       <Button
                         size="sm"
                         variant="outline"
@@ -543,6 +572,7 @@ function Overview({
                       >
                         {t(locale, "closeShift")}
                       </Button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -750,7 +780,7 @@ function Overview({
                       </span>
                     ) : null}
                   </p>
-                  {row.isOpenShift ? (
+                  {row.isOpenShift && !viewOnly ? (
                     <Button
                       variant="ghost"
                       size="sm"
@@ -943,7 +973,7 @@ function AccountActions({ locale, person }: {
   );
 }
 
-function Queue({ locale }: { locale: Locale }) {
+function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["htn-queue"], queryFn: () => listFlagged() });
   const attRequests = useQuery({
@@ -1153,6 +1183,7 @@ function Queue({ locale }: { locale: Locale }) {
                         </div>
                       </div>
 
+                      {viewOnly ? null : (
                       <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                         <Button
                           variant="outline"
@@ -1183,6 +1214,7 @@ function Queue({ locale }: { locale: Locale }) {
                           {t(locale, "approveRequest")}
                         </Button>
                       </div>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -1235,6 +1267,7 @@ function Queue({ locale }: { locale: Locale }) {
                         </p>
                       </div>
 
+                      {viewOnly ? null : (
                       <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                         <Button
                           variant="outline"
@@ -1266,6 +1299,7 @@ function Queue({ locale }: { locale: Locale }) {
                           {t(locale, "approveRequest")}
                         </Button>
                       </div>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -1302,6 +1336,7 @@ function Queue({ locale }: { locale: Locale }) {
                           <FlagChip reason={row.flag_reason} />
                         </div>
                       </div>
+                      {viewOnly ? null : (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1313,6 +1348,7 @@ function Queue({ locale }: { locale: Locale }) {
                       >
                         {t(locale, "review")}
                       </Button>
+                      )}
                     </div>
                   </li>
                 ))}
@@ -1345,7 +1381,7 @@ function Queue({ locale }: { locale: Locale }) {
                         </p>
                       ) : null}
                     </div>
-                    {!p.active ? <AccountActions locale={locale} person={p} /> : (
+                    {viewOnly ? null : !p.active ? <AccountActions locale={locale} person={p} /> : (
                       <div className="flex flex-wrap gap-2">
                         {p.pending_device_id ? (
                           <Button
@@ -1497,11 +1533,22 @@ function Queue({ locale }: { locale: Locale }) {
   );
 }
 
+function asRole(role: string): Role {
+  return role === "admin" || role === "ceo" ? role : "employee";
+}
+
+function roleLabel(locale: Locale, role: string): Msg {
+  if (role === "admin") return "roleAdmin";
+  if (role === "ceo") return "roleCeo";
+  return "roleEmployee";
+}
+
 function People({ locale, home }: { locale: Locale; home: HomeData }) {
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const [includeInactive, setIncludeInactive] = useState(false);
+  const viewOnly = home.me.role === "ceo";
   const list = useQuery({
     queryKey: ["htn-workers", q, includeInactive],
     queryFn: () => listWorkers({ data: { q, includeInactive, pageSize: 500 } }),
@@ -1535,7 +1582,11 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
             ← {t(locale, "viewDetails")}
           </Button>
         ) : null}
-        <CreatePerson locale={locale} onDone={refresh} />
+        {viewOnly ? (
+          <p className="mt-3 text-start text-sm text-muted">{t(locale, "ceoViewOnly")}</p>
+        ) : (
+          <CreatePerson locale={locale} onDone={refresh} />
+        )}
         <label className="mt-3 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={includeInactive} onChange={(e) => setIncludeInactive(e.target.checked)} />
           {t(locale, "showInactive")}
@@ -1560,7 +1611,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
                     setSelected(row.user_id);
                     setMobileListOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-start ${
+                  className={`flex min-h-11 w-full items-center justify-between rounded-lg px-3 py-2.5 text-start ${
                     selected === row.user_id ? "bg-elevated" : "hover:bg-surface"
                   }`}
                 >
@@ -1568,8 +1619,11 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
                     <span className="block text-sm font-medium">{row.full_name}</span>
                     <span className="font-mono text-xs text-faint">{loginName(row)}</span>
                   </span>
-                  <span className={`text-xs ${row.active ? "text-ok" : "text-warn"}`}>
-                    {t(locale, accountLabels[row.account_state])}
+                  <span className="text-end">
+                    <span className={`block text-xs ${row.active ? "text-ok" : "text-warn"}`}>
+                      {t(locale, accountLabels[row.account_state])}
+                    </span>
+                    <span className="block text-xs text-muted">{t(locale, roleLabel(locale, row.role))}</span>
                   </span>
                 </button>
               </li>
@@ -1610,6 +1664,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
             data={detail.data}
             sites={home.sites}
             actorId={home.me.user_id}
+            viewOnly={viewOnly}
             onDone={refresh}
           />
         )}
@@ -1621,21 +1676,29 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
 function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [role, setRole] = useState<Role>("employee");
   const [pendingApproval, setPendingApproval] = useState(false);
+  const [issuedPassword, setIssuedPassword] = useState("");
   const save = useMutation({
-    mutationFn: () => createWorker({ data: { username, password, fullName, phone, pendingApproval } }),
-    onSuccess: () => {
+    mutationFn: () => createWorker({
+      data: {
+        username,
+        fullName,
+        phone,
+        role,
+        pendingApproval: role === "employee" ? pendingApproval : false,
+      },
+    }),
+    onSuccess: (result) => {
       toast.success(t(locale, "created"));
+      setIssuedPassword(result.temporaryPassword);
       setUsername("");
-      setPassword("");
       setFullName("");
       setPhone("");
+      setRole("employee");
       setPendingApproval(false);
-      setOpen(false);
-      onDone();
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
@@ -1651,16 +1714,45 @@ function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" placeholder={t(locale, "username")} value={username} onChange={(e) => setUsername(e.target.value)} />
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" placeholder={t(locale, "fullName")} value={fullName} onChange={(e) => setFullName(e.target.value)} />
       <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" placeholder={t(locale, "phone")} value={phone} onChange={(e) => setPhone(e.target.value)} />
-      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" type="password" placeholder={t(locale, "password")} value={password} onChange={(e) => setPassword(e.target.value)} />
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={pendingApproval} onChange={(e) => setPendingApproval(e.target.checked)} />
-        {t(locale, "requireApproval")}
+      <label className="grid gap-1 text-start text-sm">
+        {t(locale, "role")}
+        <select
+          className="min-h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
+          value={role}
+          onChange={(e) => {
+            const next = asRole(e.target.value);
+            setRole(next);
+            if (next !== "employee") setPendingApproval(false);
+          }}
+        >
+          <option value="employee">{t(locale, "roleEmployee")}</option>
+          <option value="admin">{t(locale, "roleAdmin")}</option>
+          <option value="ceo">{t(locale, "roleCeo")}</option>
+        </select>
       </label>
+      <p className="text-sm text-muted">{t(locale, "invitePasswordHint")}</p>
+      {issuedPassword ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-ok/30 bg-bg px-3 py-2">
+          <div>
+            <p className="font-mono text-sm font-medium">{issuedPassword}</p>
+            <p className="text-[11px] text-ok">{t(locale, "passwordOnce")}</p>
+          </div>
+          <Button type="button" variant="ghost" className="h-9 px-2" onClick={() => void copyText(issuedPassword, t(locale, "copied"))}>
+            <Copy className="size-3.5" />
+          </Button>
+        </div>
+      ) : null}
+      {role === "employee" ? (
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" checked={pendingApproval} onChange={(e) => setPendingApproval(e.target.checked)} />
+          {t(locale, "requireApproval")}
+        </label>
+      ) : null}
       <div className="flex gap-2">
         <Button disabled={save.isPending} onClick={() => save.mutate()}>
           {t(locale, "addPerson")}
         </Button>
-        <Button variant="ghost" onClick={() => setOpen(false)}>
+        <Button variant="ghost" onClick={() => { setOpen(false); setIssuedPassword(""); onDone(); }}>
           {t(locale, "close")}
         </Button>
       </div>
@@ -1673,10 +1765,12 @@ function WorkerDetail({
   data,
   sites,
   actorId,
+  viewOnly,
   onDone,
 }: {
   locale: Locale;
   actorId: string;
+  viewOnly: boolean;
   data: Awaited<ReturnType<typeof workerDetail>>;
   sites: HomeData["sites"];
   onDone: () => void;
@@ -1684,8 +1778,9 @@ function WorkerDetail({
   const u = data.user;
   const [task, setTask] = useState("");
   const [siteId, setSiteId] = useState(sites[0]?.id ?? 0);
-  const [newPass, setNewPass] = useState("");
   const [revealedPass, setRevealedPass] = useState("");
+  const [nextRole, setNextRole] = useState<Role>(asRole(u.role));
+  const [savingRole, setSavingRole] = useState(false);
   const today = cairoDate();
   const uname = loginName(u);
   return (
@@ -1694,7 +1789,8 @@ function WorkerDetail({
         <h2 className="font-display text-xl font-semibold">{u.full_name}</h2>
         <p className="font-mono text-xs text-muted">{u.email}</p>
         <p className="mt-2 text-sm font-medium">{t(locale, accountLabels[u.account_state])}</p>
-        {u.user_id !== actorId && <AccountActions locale={locale} person={u} />}
+        <p className="mt-1 text-sm text-muted">{t(locale, roleLabel(locale, u.role))}</p>
+        {!viewOnly && u.user_id !== actorId && <AccountActions locale={locale} person={u} />}
       </div>
       <div className="rounded-xl border border-line bg-elevated p-3">
         <Kicker>{t(locale, "loginAs")}</Kicker>
@@ -1709,6 +1805,26 @@ function WorkerDetail({
           </Button>
         </div>
         <p className="mt-2 text-xs text-faint">{t(locale, "passwordHidden")}</p>
+        {!viewOnly && u.role === "employee" ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-3 min-h-11"
+            onClick={async () => {
+              try {
+                const result = await resetWorkerPassword({ data: { userId: u.user_id } });
+                setRevealedPass(result.temporaryPassword);
+                toast.success(t(locale, "passwordReset"));
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "Failed");
+              }
+            }}
+          >
+            {t(locale, "resetPassword")}
+          </Button>
+        ) : !viewOnly ? (
+          <p className="mt-2 text-xs text-muted">{t(locale, "privilegedResetBlocked")}</p>
+        ) : null}
         {revealedPass ? (
           <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-ok/30 bg-bg px-3 py-2">
             <div>
@@ -1725,67 +1841,79 @@ function WorkerDetail({
         <Stat label={t(locale, "daysPresent")} value={`${data.monthly.daysPresent}/${data.monthly.daysInMonth}`} />
         <Stat label={t(locale, "monthlyHours")} value={`${data.hours.totalHours}h`} />
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          onClick={async () => {
-            await resetDevice({ data: { userId: u.user_id } });
-            onDone();
-          }}
-        >
-          {t(locale, "resetDevice")}
-        </Button>
-        <Button
-          variant="outline"
-          onClick={async () => {
-            await forceLogout({ data: { userId: u.user_id } });
-            toast.success(t(locale, "forceLogout"));
-          }}
-        >
-          {t(locale, "forceLogout")}
-        </Button>
-        {u.active && u.user_id !== actorId && (
+      {!viewOnly ? (
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
+            className="min-h-11"
             onClick={async () => {
-              await setWorkerRole({ data: { userId: u.user_id, role: u.role === "admin" ? "employee" : "admin" } });
-              onDone();
+              try {
+                await resetDevice({ data: { userId: u.user_id } });
+                onDone();
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "Failed");
+              }
             }}
           >
-            {u.role === "admin" ? t(locale, "makeWorker") : t(locale, "makeAdmin")}
+            {t(locale, "resetDevice")}
           </Button>
-        )}
-      </div>
-      <div className="flex gap-2">
-        <input
-          className="h-11 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm"
-          type="text"
-          autoComplete="off"
-          placeholder={t(locale, "newPassword")}
-          value={newPass}
-          onChange={(e) => setNewPass(e.target.value)}
-        />
-        <Button type="button" variant="ghost" onClick={() => setNewPass(randomPassword())}>
-          {t(locale, "generatePassword")}
-        </Button>
-        <Button
-          variant="outline"
-          disabled={newPass.length < 8}
-          onClick={async () => {
-            await resetWorkerPassword({ data: { userId: u.user_id, newPassword: newPass } });
-            setRevealedPass(newPass);
-            setNewPass("");
-            toast.success(t(locale, "passwordReset"));
-          }}
-        >
-          {t(locale, "resetPassword")}
-        </Button>
-      </div>
+          <Button
+            variant="outline"
+            className="min-h-11"
+            onClick={async () => {
+              try {
+                await forceLogout({ data: { userId: u.user_id } });
+                toast.success(t(locale, "forceLogout"));
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "Failed");
+              }
+            }}
+          >
+            {t(locale, "forceLogout")}
+          </Button>
+        </div>
+      ) : null}
+      {!viewOnly && u.user_id !== actorId ? (
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="grid min-w-40 flex-1 gap-1 text-start text-sm">
+            {t(locale, "role")}
+            <select
+              className="min-h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
+              value={nextRole}
+              onChange={(e) => setNextRole(asRole(e.target.value))}
+            >
+              <option value="employee">{t(locale, "roleEmployee")}</option>
+              <option value="admin">{t(locale, "roleAdmin")}</option>
+              <option value="ceo">{t(locale, "roleCeo")}</option>
+            </select>
+          </label>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            disabled={savingRole || nextRole === asRole(u.role)}
+            onClick={async () => {
+              setSavingRole(true);
+              try {
+                await setWorkerRole({ data: { userId: u.user_id, role: nextRole, title: u.title ?? undefined } });
+                toast.success(t(locale, "saved"));
+                onDone();
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : "Failed");
+              } finally {
+                setSavingRole(false);
+              }
+            }}
+          >
+            {t(locale, "saveRole")}
+          </Button>
+        </div>
+      ) : null}
       <div>
         <Kicker>{t(locale, "hoursHeat")}</Kicker>
         <HoursHeat days={data.hours.days} />
       </div>
-      {u.active && <div>
+      {!viewOnly && u.active && <div>
         <Kicker>{t(locale, "assign")}</Kicker>
         <div className="grid gap-2 md:grid-cols-2">
           <select
@@ -1856,7 +1984,7 @@ function startOfMonthIso() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
 }
 
-function Attendance({ locale }: { locale: Locale }) {
+function Attendance({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<{ id: string; name: string } | null>(null);
@@ -2057,9 +2185,11 @@ function Attendance({ locale }: { locale: Locale }) {
       <div className={selected && !mobileWorkerListOpen ? "hidden lg:block" : "block"}>
         <div className="flex items-center justify-between gap-2">
           <h1 className="font-display text-2xl font-semibold">{t(locale, "attendance")}</h1>
+          {viewOnly ? null : (
           <Button size="sm" onClick={() => openManualEntry()}>
             {t(locale, "addManualPunch")}
           </Button>
+          )}
         </div>
         {selected && mobileWorkerListOpen ? (
           <Button
@@ -2135,9 +2265,11 @@ function Attendance({ locale }: { locale: Locale }) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-semibold">{selected.name}</h2>
                 <div className="flex items-center gap-2">
+                  {viewOnly ? null : (
                   <Button variant="outline" size="sm" onClick={() => openManualEntry(selected.id)}>
                     {t(locale, "addManualPunch")}
                   </Button>
+                  )}
                   <Button variant="outline" size="sm" onClick={downloadCsv}>
                     <Download className="me-1.5 size-3.5" />
                     {t(locale, "attDownloadCsv")}
@@ -2344,7 +2476,7 @@ function Attendance({ locale }: { locale: Locale }) {
                                         </td>
                                         <td className="py-2.5 pe-4 text-end">
                                           <div className="flex items-center justify-end gap-1">
-                                            {!p.is_reversed ? (
+                                            {!p.is_reversed && !viewOnly ? (
                                               <Button
                                                 variant="ghost"
                                                 size="sm"
@@ -2363,7 +2495,7 @@ function Attendance({ locale }: { locale: Locale }) {
                                               >
                                                 {t(locale, "reversePunch")}
                                               </Button>
-                                            ) : (
+                                            ) : !p.is_reversed ? null : (
                                               <span
                                                 className="text-[11px] text-muted italic max-w-[120px] truncate"
                                                 title={p.reversal_reason ?? ""}
@@ -2440,7 +2572,7 @@ function Attendance({ locale }: { locale: Locale }) {
                                         ) : (
                                           <FlagChip reason={p.flag_reason} />
                                         )}
-                                        {!p.is_reversed ? (
+                                        {!p.is_reversed && !viewOnly ? (
                                           <Button
                                             variant="ghost"
                                             size="sm"
@@ -2778,7 +2910,7 @@ function Attendance({ locale }: { locale: Locale }) {
   );
 }
 
-function Sites({ locale }: { locale: Locale }) {
+function Sites({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const q = useQuery({ queryKey: ["htn-sites"], queryFn: () => listSites() });
   const groupsQ = useQuery({ queryKey: ["htn-site-groups"], queryFn: () => listSiteGroups() });
   const [editing, setEditing] = useState<number | "new" | null>(null);
@@ -2802,9 +2934,11 @@ function Sites({ locale }: { locale: Locale }) {
     <div>
       <div className="flex items-center justify-between">
         <h1 className="font-display text-2xl font-semibold">{t(locale, "sites")}</h1>
+        {viewOnly ? null : (
         <Button variant="outline" onClick={() => setEditing("new")}>
           {t(locale, "createSite")}
         </Button>
+        )}
       </div>
       <div className="mt-4 grid gap-5">
         {sections.length === 0 ? <Empty>{t(locale, "sites")}</Empty> : null}
@@ -2845,10 +2979,11 @@ function Sites({ locale }: { locale: Locale }) {
         onOpenChange={(open) => {
           if (!open) setEditing(null);
         }}
-        title={editing === "new" ? t(locale, "createSite") : t(locale, "editSite")}
+        title={editing === "new" ? t(locale, "createSite") : viewOnly ? t(locale, "sites") : t(locale, "editSite")}
       >
         <SiteForm
           locale={locale}
+          viewOnly={viewOnly}
           groups={groupsQ.data?.rows ?? []}
           initial={
             current ?? {
@@ -2879,8 +3014,10 @@ function SiteForm({
   isNew,
   onDone,
   groups,
+  viewOnly,
 }: {
   locale: Locale;
+  viewOnly: boolean;
   initial: {
     id: number;
     name: string;
@@ -2985,6 +3122,7 @@ function SiteForm({
           <input
             className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm"
             value={mapsUrl}
+            disabled={viewOnly}
             onChange={(e) => setMapsUrl(e.target.value)}
             onPaste={(e) => {
               const text = e.clipboardData.getData("text");
@@ -2995,6 +3133,7 @@ function SiteForm({
             }}
             placeholder="https://maps.app.goo.gl/…"
           />
+          {viewOnly ? null : (
           <Button
             type="button"
             variant="outline"
@@ -3003,11 +3142,12 @@ function SiteForm({
           >
             {t(locale, "applyLink")}
           </Button>
+          )}
         </div>
         <span className="text-xs text-faint">{t(locale, "mapsLinkHint")}</span>
       </label>
-      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder={t(locale, "name")} />
-      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={address} onChange={(e) => setAddress(e.target.value)} placeholder={t(locale, "address")} />
+      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={name} disabled={viewOnly} onChange={(e) => setName(e.target.value)} placeholder={t(locale, "name")} />
+      <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={address} disabled={viewOnly} onChange={(e) => setAddress(e.target.value)} placeholder={t(locale, "address")} />
       <label className="grid gap-1.5">
         <span className="text-xs font-medium text-muted">{t(locale, "siteGroup")}</span>
         {addingGroup ? (
@@ -3036,6 +3176,7 @@ function SiteForm({
             <select
               className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm"
               value={groupId ?? ""}
+              disabled={viewOnly}
               onChange={(e) => setGroupId(e.target.value ? Number(e.target.value) : null)}
             >
               <option value="">{t(locale, "ungroupedSites")}</option>
@@ -3045,17 +3186,20 @@ function SiteForm({
                 </option>
               ))}
             </select>
+            {viewOnly ? null : (
             <Button type="button" variant="outline" onClick={() => setAddingGroup(true)}>
               {t(locale, "newSiteGroup")}
             </Button>
+            )}
           </div>
         )}
       </label>
       <div className="grid grid-cols-3 gap-2">
-        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={lat} onChange={(e) => setLat(e.target.value)} placeholder={t(locale, "lat")} />
-        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={lng} onChange={(e) => setLng(e.target.value)} placeholder={t(locale, "lng")} />
-        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={radius} onChange={(e) => setRadius(e.target.value)} placeholder={t(locale, "radius")} />
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={lat} disabled={viewOnly} onChange={(e) => setLat(e.target.value)} placeholder={t(locale, "lat")} />
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={lng} disabled={viewOnly} onChange={(e) => setLng(e.target.value)} placeholder={t(locale, "lng")} />
+        <input className="h-11 rounded-lg border border-line bg-elevated px-3 font-mono text-sm" value={radius} disabled={viewOnly} onChange={(e) => setRadius(e.target.value)} placeholder={t(locale, "radius")} />
       </div>
+      {viewOnly ? null : (
       <Button
         variant="outline"
         onClick={() => {
@@ -3067,7 +3211,8 @@ function SiteForm({
       >
         {t(locale, "useLocation")}
       </Button>
-      <p className="text-xs text-faint">{t(locale, "tapMap")}</p>
+      )}
+      {viewOnly ? null : <p className="text-xs text-faint">{t(locale, "tapMap")}</p>}
       {Number.isFinite(latN) && Number.isFinite(lngN) ? (
         <OpsMap
           locale={locale}
@@ -3080,14 +3225,16 @@ function SiteForm({
               radius_meters: Number(radius) || 200,
             },
           ]}
-          pickable
+          pickable={!viewOnly}
           onPick={(c) => {
+            if (viewOnly) return;
             setLat(c.lat.toFixed(6));
             setLng(c.lng.toFixed(6));
           }}
           className="h-56"
         />
       ) : null}
+      {viewOnly ? null : (
       <div className="flex gap-2">
         <Button disabled={save.isPending} onClick={() => save.mutate(undefined)}>
           {t(locale, "save")}
@@ -3130,11 +3277,12 @@ function SiteForm({
           )
         ) : null}
       </div>
+      )}
     </div>
   );
 }
 
-function Skills({ locale }: { locale: Locale }) {
+function Skills({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const q = useQuery({ queryKey: ["htn-skills"], queryFn: () => listSkills() });
   const workers = useQuery({
     queryKey: ["htn-workers", "skills"],
@@ -3219,6 +3367,7 @@ function Skills({ locale }: { locale: Locale }) {
                               <select
                                 className="h-9 rounded-md border border-line bg-elevated px-2 font-mono text-xs"
                                 value={byUser.get(w.user_id)?.levels[s.id] ?? 0}
+                                disabled={viewOnly}
                                 onChange={async (e) => {
                                   const level = Number(e.target.value);
                                   if (!level) return;
@@ -3249,6 +3398,7 @@ function Skills({ locale }: { locale: Locale }) {
           {employeeRows.length} {t(locale, "workersCount")} — {t(locale, "expandList")}
         </Empty>
       )}
+      {viewOnly ? null : (
       <Panel className="grid gap-2">
         <Kicker>{t(locale, "setNeed")}</Kicker>
         <div className="grid gap-2 md:grid-cols-4">
@@ -3293,6 +3443,7 @@ function Skills({ locale }: { locale: Locale }) {
           </Button>
         </div>
       </Panel>
+      )}
       <Panel>
         <Kicker>{t(locale, "coverage")}</Kicker>
         {(cover.data?.rows ?? []).length === 0 ? (
@@ -3316,7 +3467,7 @@ function Skills({ locale }: { locale: Locale }) {
   );
 }
 
-function Reports({ locale }: { locale: Locale }) {
+function Reports({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const q = useQuery({ queryKey: ["htn-admin-reports"], queryFn: () => adminReports() });
   const [statusFilter, setStatusFilter] = useState<"all" | "submitted" | "in_progress" | "resolved">("all");
   const [previewPhoto, setPreviewPhoto] = useState<{ url: string; title: string } | null>(null);
@@ -3465,6 +3616,12 @@ function Reports({ locale }: { locale: Locale }) {
                 </div>
 
                 <div className="flex shrink-0 flex-row sm:flex-col gap-1.5 self-end sm:self-start">
+                  {viewOnly || row.status === "resolved" ? (
+                    <StatusChip size="sm" variant={row.status === "resolved" ? "ok" : "warn"}>
+                      {row.status === "resolved" ? t(locale, "resolved") : row.status === "in_progress" ? t(locale, "inProgress") : row.status}
+                    </StatusChip>
+                  ) : (
+                    <>
                   {row.status === "submitted" ? (
                     <Button
                       variant="outline"
@@ -3490,10 +3647,8 @@ function Reports({ locale }: { locale: Locale }) {
                     >
                       {t(locale, "resolved")}
                     </Button>
-                  ) : (
-                    <StatusChip size="sm" variant="ok">
-                      {t(locale, "resolved")}
-                    </StatusChip>
+                  ) : null}
+                    </>
                   )}
                 </div>
               </div>
@@ -3529,7 +3684,7 @@ function Reports({ locale }: { locale: Locale }) {
   );
 }
 
-function LeaveDesk({ locale }: { locale: Locale }) {
+function LeaveDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const q = useQuery({ queryKey: ["htn-admin-leave"], queryFn: () => adminListLeave() });
   if (q.isLoading) return <Skeleton className="h-64" />;
   const rows = q.data?.rows ?? [];
@@ -3563,7 +3718,7 @@ function LeaveDesk({ locale }: { locale: Locale }) {
                 </StatusChip>
               </div>
             </div>
-            {row.status === "pending" ? (
+            {row.status === "pending" && !viewOnly ? (
               <div className="flex gap-2">
                 <Button
                   size="sm"

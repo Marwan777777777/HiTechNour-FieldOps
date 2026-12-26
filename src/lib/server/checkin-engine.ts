@@ -252,6 +252,7 @@ export async function processCheckin(
   const me = meRows[0];
   if (!me) throw new FieldError("NO_PROFILE", "No profile");
   if (!me.active) throw new FieldError("ACCOUNT_PENDING", "Account is not active.");
+  if (me.role === "ceo") throw new FieldError("FORBIDDEN", "CEO cannot punch attendance.");
 
   // A lost response may be retried after device approval has changed.
   // A matching signed receipt is read-only and must not rebind the device.

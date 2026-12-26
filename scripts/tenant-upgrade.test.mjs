@@ -70,9 +70,27 @@ test("populated upgrade, interrupted migration, retry and snapshot restore", asy
     { user_id: "original", account_state: "active", active: true },
   ]);
   assert.equal((await sql`select id from checkins where user_id='inactive-history'`).length, 1);
+  await assert.rejects(applyThrough(20, true), /simulate interruption/);
+  assert.equal(await applyThrough(20), 1);
+  assert.equal(await applyThrough(20), 0);
+  assert.deepEqual(await sql`select user_id, must_change_password from profiles order by user_id`, [
+    { user_id: "inactive-empty", must_change_password: false },
+    { user_id: "inactive-history", must_change_password: false },
+    { user_id: "original", must_change_password: false },
+  ]);
   assert.equal((await requireActor(sql, "original")).role, "admin");
   await assert.rejects(requireActor(sql, "inactive-empty"));
   await assert.rejects(sql`update profiles set active=true where user_id='inactive-history'`, { code: "23514" });
+  await assert.rejects(applyThrough(21, true), /simulate interruption/);
+  assert.equal(await applyThrough(21), 1);
+  assert.equal(await applyThrough(21), 0);
+  await sql`update profiles set role='ceo' where user_id='original'`;
+  assert.equal((await requireActor(sql, "original")).role, "ceo");
+  await assert.rejects(sql`update profiles set role='owner' where user_id='original'`, { code: "23514" });
+  await sql`update profiles set role='admin' where user_id='original'`;
+  await applyThrough(28);
+  assert.equal((await sql`select count(*)::int as n from departments`)[0].n, 0);
+  assert.equal((await sql`select count(*)::int as n from projects`)[0].n, 0);
   const restored = new PGlite({ loadDataDir: snapshot });
   try {
     assert.deepEqual((await restored.query("select body from reports")).rows, [
