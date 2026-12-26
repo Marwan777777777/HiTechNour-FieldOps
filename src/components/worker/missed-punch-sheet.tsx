@@ -89,6 +89,7 @@ export function MissedPunchSheet({
     <Sheet open={open} onOpenChange={onOpenChange} title={t(locale, "missedPunchTitle")}>
       <div className="grid gap-3 text-sm">
         <p className="leading-relaxed text-muted">{t(locale, "missedPunchDesc")}</p>
+        <p className="text-xs text-muted">{t(locale, "missedPunchWindowHint")}</p>
 
         <div className="grid gap-1">
           <label htmlFor="missed-site" className="font-medium text-fg">

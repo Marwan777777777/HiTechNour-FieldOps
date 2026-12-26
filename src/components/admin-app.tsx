@@ -30,7 +30,7 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recha
 import { Button } from "@/components/ui/button";
 import { Empty, FlagChip, Kicker, Panel, Stat } from "@/components/chrome";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cairoDate, cairoTimeStr, cairoToIso, needsMapsExpand, parseGoogleMapsUrl } from "@/lib/geo";
+import { addCairoDays, cairoDate, cairoTimeStr, cairoToIso, needsMapsExpand, parseGoogleMapsUrl } from "@/lib/geo";
 import { decisionReasons, transitions, type AccountChange, type AccountState, type AccountAction, type DecisionReason } from "@/lib/account-lifecycle";
 import { type Locale, type Msg, t } from "@/lib/i18n";
 import {
@@ -1211,6 +1211,9 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
                           </span>
                           <span className="italic">"{r.reason}"</span>
                         </div>
+                        {r.request_kind === "missed_punch" && cairoDate(new Date(r.attempted_at)) < addCairoDays(cairoDate(), -6) ? (
+                          <p className="text-xs text-warn">{t(locale, "hrEscalationRequired")}</p>
+                        ) : null}
                       </div>
 
                       {viewOnly ? null : (

@@ -1,4 +1,4 @@
-import { cairoDate, cairoToIso, STALE_SHIFT_HOURS } from "../geo.ts";
+import { addCairoDays, cairoDate, cairoToIso, STALE_SHIFT_HOURS } from "../geo.ts";
 import { ensureSql, FieldError, profileOf, type DbClient } from "./attendance-request.ts";
 import { adminTenant, denySelfApproval } from "./access.ts";
 import type { Sql } from "../db.ts";
@@ -6,6 +6,24 @@ import type { Sql } from "../db.ts";
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^\d{2}:\d{2}$/;
 const FUTURE_DRIFT_MS = 2 * 60 * 1000;
+export const MISSED_PUNCH_WINDOW_DAYS = 7;
+
+export function missedPunchWindowStart(today = cairoDate()): string {
+  return addCairoDays(today, -(MISSED_PUNCH_WINDOW_DAYS - 1));
+}
+
+export function missedPunchNeedsHrEscalation(requestedAtIso: string, today = cairoDate()): boolean {
+  return cairoDate(new Date(requestedAtIso)) < missedPunchWindowStart(today);
+}
+
+/** No payroll-period lock is defined in the current schema. */
+export async function payrollPeriodLocked(
+  _sql: Sql,
+  _tenantId: number,
+  _requestedAtIso: string,
+): Promise<boolean> {
+  return false;
+}
 
 export type SubmitMissedPunchData = {
   siteId: number;
@@ -262,7 +280,13 @@ export async function executeSubmitMissedPunch(
       ${`Submitted missed ${data.type} for site #${data.siteId} at ${requestedAtIso}: ${reason}`}
     )`;
 
-  return { id: row.id, status: row.status, replayed: false, requestedAt: requestedAtIso };
+  return {
+    id: row.id,
+    status: row.status,
+    replayed: false,
+    requestedAt: requestedAtIso,
+    hrEscalationRequired: missedPunchNeedsHrEscalation(requestedAtIso),
+  };
 }
 
 export async function executeDecideMissedPunch(
@@ -321,13 +345,21 @@ export async function executeDecideMissedPunch(
   if (!req.user_active) throw new Error("EMPLOYEE_INACTIVE: Cannot approve attendance for inactive employee.");
   await sql`select user_id from profiles where tenant_id = ${tenantId} and user_id = ${req.user_id} for update`;
 
+  const requestedAtIso = new Date(req.attempted_at).toISOString();
+  if (missedPunchNeedsHrEscalation(requestedAtIso)) {
+    throw new Error("HR_ESCALATION_REQUIRED: Requests older than 7 Cairo calendar days need authorized HR escalation and stay pending.");
+  }
+  if (await payrollPeriodLocked(sql, tenantId, requestedAtIso)) {
+    throw new Error("PAYROLL_LOCKED: This payroll period is locked. Original attendance is preserved and the request stays pending until a controlled adjustment is available.");
+  }
+
   try {
     await assertMissedPunchConsistency(sql, {
       userId: req.user_id,
       tenantId,
       siteId: req.site_id,
       type: req.type,
-      requestedAtIso: new Date(req.attempted_at).toISOString(),
+      requestedAtIso,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "STALE_DECISION";
@@ -356,7 +388,7 @@ export async function executeDecideMissedPunch(
       created_by, reason, created_at
     ) values (
       ${req.user_id}, ${req.site_id}, ${req.type}, ${approvalEventId},
-      ${req.site_lat}, ${req.site_lng}, null, 0, 'inside',
+      null, null, null, 0, 'inside',
       ${req.device_id}, true, false, 'manual', true, ${req.attempted_at}, null,
       ${adminUserId}, ${approvalReason}, now()
     )

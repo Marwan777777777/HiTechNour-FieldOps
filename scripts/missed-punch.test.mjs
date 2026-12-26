@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { setupTenants } from "./tenant-test-db.mjs";
 import { cairoDate, cairoToIso } from "../src/lib/geo.ts";
-import { executeSubmitMissedPunch, executeDecideMissedPunch } from "../src/lib/server/missed-punch.ts";
+import { executeSubmitMissedPunch, executeDecideMissedPunch, missedPunchWindowStart } from "../src/lib/server/missed-punch.ts";
+import { loadLiveMap } from "../src/lib/server/live-map.ts";
+import { requireActor } from "../src/lib/server/tenant.ts";
+import { addCairoDays } from "../src/lib/geo.ts";
 import { attendanceQueue } from "../src/lib/offline-queue.ts";
 import { dict, t } from "../src/lib/i18n.ts";
 import { readFileSync } from "node:fs";
@@ -71,9 +74,11 @@ describe("missed punch requests", () => {
       );
       const approved = await executeDecideMissedPunch(sql, "htn_admin", { requestId: first.id, decision: "approve" });
       assert.equal(approved.status, "approved");
-      const punch = (await sql`select type, actual_time::text as actual_time, is_manual, source from checkins where id = ${approved.checkinId}`)[0];
+      const punch = (await sql`select type, actual_time::text as actual_time, is_manual, source, lat, lng from checkins where id = ${approved.checkinId}`)[0];
       assert.equal(punch.type, "check_in");
       assert.equal(punch.is_manual, true);
+      assert.equal(punch.lat, null);
+      assert.equal(punch.lng, null);
       assert.equal(new Date(punch.actual_time).toISOString(), when.iso);
       await assert.rejects(
         executeDecideMissedPunch(sql, "htn_admin2", { requestId: first.id, decision: "approve" }),
@@ -258,5 +263,72 @@ describe("missed punch requests", () => {
     assert.match(history, /forgotPunch/);
     assert.match(history, /requestedTime/);
     assert.match(history, /recordedTime/);
+    assert.equal(t("en", "manualUnverified"), "Manually verified");
+    assert.equal(t("ar", "manualUnverified"), "موثّق يدوياً");
+  });
+
+  it("keeps requests older than 7 Cairo days pending for HR escalation", async () => {
+    const { pg, sql } = await setupTenants();
+    try {
+      const oldDay = addCairoDays(cairoDate(), -8);
+      const submitted = await executeSubmitMissedPunch(sql, "htn_eng", {
+        siteId: 1,
+        type: "check_in",
+        cairoDate: oldDay,
+        cairoTime: "08:00",
+        reason: "Forgot punch more than a week ago",
+        clientEventId: "miss-old",
+      });
+      assert.equal(submitted.status, "pending");
+      assert.equal(submitted.hrEscalationRequired, true);
+      await assert.rejects(
+        executeDecideMissedPunch(sql, "htn_admin", { requestId: submitted.id, decision: "approve" }),
+        /HR_ESCALATION_REQUIRED/,
+      );
+      const row = (await sql`select status from attendance_requests where id = ${submitted.id}`)[0];
+      assert.equal(row.status, "pending");
+      const punches = await sql`select id from checkins where user_id = 'htn_eng'`;
+      assert.equal(punches.length, 0);
+      assert.equal(missedPunchWindowStart() <= cairoDate(), true);
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it("keeps GPS required for geofenced punches and maps manual check-ins at the site", async () => {
+    const { pg, sql } = await setupTenants();
+    try {
+      const engine = readFileSync(new URL("../src/lib/server/checkin-engine.ts", import.meta.url), "utf8");
+      assert.match(engine, /valid lat\/lng are required/);
+
+      const recent = new Date(Date.now() - 30 * 60 * 1000);
+      const submitted = await executeSubmitMissedPunch(sql, "htn_eng", {
+        siteId: 1,
+        type: "check_in",
+        cairoDate: cairoDate(recent),
+        cairoTime: new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Africa/Cairo",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+        }).format(recent),
+        reason: "Manual morning check-in",
+        clientEventId: "miss-map",
+      });
+      await executeDecideMissedPunch(sql, "htn_admin", { requestId: submitted.id, decision: "approve" });
+      const stored = (await sql`select lat, lng, is_manual from checkins where user_id = 'htn_eng'`)[0];
+      assert.equal(stored.lat, null);
+      assert.equal(stored.lng, null);
+      assert.equal(stored.is_manual, true);
+
+      const map = await loadLiveMap(sql, await requireActor(sql, "htn_admin"));
+      const site = map.sites.find((s) => s.id === 1);
+      const engineer = site?.engineers.find((e) => e.userId === "htn_eng");
+      assert.ok(engineer);
+      assert.equal(engineer.lat, site.lat);
+      assert.equal(engineer.lng, site.lng);
+    } finally {
+      await pg.close();
+    }
   });
 });

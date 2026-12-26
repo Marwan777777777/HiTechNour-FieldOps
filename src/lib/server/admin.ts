@@ -431,7 +431,7 @@ export const workerAttendanceCsv = createServerFn({ method: "GET" })
         csvEscape(r.full_name),
         csvEscape(r.site_name),
         r.type,
-        r.is_manual ? "manual_unverified" : r.status,
+        r.is_manual ? "manually_verified" : r.status,
         r.source,
         r.is_manual ? "" : Math.round(r.distance_meters),
         r.is_manual ? "" : (r.accuracy_meters != null ? Math.round(r.accuracy_meters) : ""),
@@ -925,7 +925,7 @@ export const exportAttendanceCsv = createServerFn({ method: "GET" })
         csvEscape(r.email ?? ""),
         csvEscape(r.site_name),
         r.type,
-        r.source === "manual" ? "manual_unverified" : r.status,
+        r.source === "manual" ? "manually_verified" : r.status,
         r.source === "manual" ? "manual" : "gps",
         r.source === "manual" ? "" : Math.round(r.distance_meters),
         r.flagged ? "yes" : "no",
@@ -1347,7 +1347,7 @@ export async function executeCreateManualAttendance(
         device_id, device_matched, flagged, source, is_manual, actual_time, created_by, reason, created_at
       ) values (
         ${data.userId}, ${data.siteId}, ${data.type}, ${clientEventId},
-        ${site.lat}, ${site.lng}, 0, 'inside',
+        null, null, 0, 'inside',
         'manual', true, false, 'manual', true, ${at.toISOString()},
         ${adminUserId}, ${reason}, now()
       )
@@ -1616,8 +1616,8 @@ export async function executeReviewAttendanceRequest(
         created_by, reason, created_at
       ) values (
         ${req.user_id}, ${req.site_id}, ${req.type}, ${approvalEventId},
-        ${req.lat ?? req.site_lat}, ${req.lng ?? req.site_lng}, ${req.accuracy_meters ?? null},
-        ${req.distance_meters ?? 0}, 'inside',
+        ${req.lat ?? null}, ${req.lng ?? null}, ${req.accuracy_meters ?? null},
+        ${req.lat != null && req.lng != null ? (req.distance_meters ?? 0) : 0}, 'inside',
         ${req.device_id}, true, false, 'manual', true, ${req.attempted_at}, ${req.gps_fix_at},
         ${adminUserId}, ${approvalReason}, now()
       )
