@@ -883,8 +883,13 @@ test("F01.2 recovery issues a temporary password and blocks chosen secrets", asy
     h.createWorker("htn_admin", { username: "chosen", fullName: "Chosen", password: "synthetic-only" }),
     /PASSWORD_NOT_ACCEPTED/,
   );
+  await sql`insert into profiles (user_id, full_name, role, active, tenant_id)
+    values ('htn_admin2', 'HTN Admin Two', 'admin', true, 1)`;
   const boss = await h.createWorker("htn_admin", { username: "boss", fullName: "Boss", role: "admin" });
   assert.equal(boss.temporaryPassword.length >= 8, true);
+  assert.equal((await sql`select role from profiles where user_id=${boss.userId}`)[0].role, "employee");
+  await assert.rejects(h.decidePrivilegeRequest("htn_admin", { requestId: boss.privilegeRequestId, decision: "approved" }), /SELF_APPROVAL/);
+  await h.decidePrivilegeRequest("htn_admin2", { requestId: boss.privilegeRequestId, decision: "approved" });
   assert.equal((await sql`select role, must_change_password from profiles where user_id=${boss.userId}`)[0].role, "admin");
   await assert.rejects(h.resetWorkerPassword("htn_admin", { userId: boss.userId }), /PRIVILEGED_ACCOUNT_RESET/);
   const created = await h.createWorker("htn_admin", { username: "recover-me", fullName: "Recover Me" });
@@ -928,11 +933,21 @@ test("F01.3 admins can grant roles and still cannot approve their own requests",
   const h = handlers(pg, sql);
   const created = await h.createWorker("htn_admin", { username: "grant-me", fullName: "Grant Me" });
   await sql`update profiles set must_change_password=false where user_id=${created.userId}`;
-  await h.setWorkerRole("htn_admin", { userId: created.userId, role: "ceo" });
+  await sql`insert into profiles (user_id, full_name, role, active, tenant_id)
+    values ('htn_admin2', 'HTN Admin Two', 'admin', true, 1)`;
+  const pending = await h.setWorkerRole("htn_admin", { userId: created.userId, role: "ceo" });
+  assert.equal(pending.pending, true);
+  assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "employee");
+  await assert.rejects(h.decidePrivilegeRequest("htn_admin", { requestId: pending.privilegeRequestId, decision: "approved" }), /SELF_APPROVAL/);
+  await h.decidePrivilegeRequest("htn_admin2", { requestId: pending.privilegeRequestId, decision: "approved" });
   assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "ceo");
   await assert.rejects(h.setWorkerRole("acme_admin", { userId: created.userId, role: "admin" }), /WORKER_NOT_FOUND/);
   await h.setWorkerRole("htn_admin", { userId: created.userId, role: "employee" });
   assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "employee");
+  await h.setWorkerRole("htn_admin", { userId: created.userId, role: "manager" });
+  assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "manager");
+  await h.setWorkerRole("htn_admin", { userId: created.userId, role: "senior" });
+  assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "senior");
 
   await sql`insert into leave_requests(user_id,kind,start_date,end_date,status) values ('htn_admin','annual','2026-03-11','2026-03-11','pending')`;
   const [ownLeave] = await sql`select id, status from leave_requests where user_id='htn_admin' and start_date='2026-03-11'`;

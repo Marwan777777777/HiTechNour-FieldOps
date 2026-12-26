@@ -1,4 +1,4 @@
-import { requireActiveMember, lockAdminTarget, requireSite, adminTenant } from "./access.ts";
+import { requireActiveMember, lockAdminTarget, requireSite, adminTenant, denySelfApproval } from "./access.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { createServerFn } from "@tanstack/react-start";
@@ -7,6 +7,8 @@ import { getSql, withTransaction } from "@/lib/db";
 import { cairoDate } from "@/lib/geo";
 import { requireAdmin, requireDesk } from "./admin-guard";
 import { requireActor } from "./tenant.ts";
+import { isAppRole, isPrivilegedRole, type Role } from "./types.ts";
+import { writeAudit } from "./platform.ts";
 
 const TEMP_PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
 
@@ -27,7 +29,7 @@ export const createWorker = createServerFn({ method: "POST" })
       password?: string;
       fullName: string;
       phone?: string;
-      role?: "admin" | "employee" | "ceo";
+      role?: Role;
       pendingApproval?: boolean;
     }) => d,
   )
@@ -38,9 +40,11 @@ export const createWorker = createServerFn({ method: "POST" })
     const fullName = data.fullName.trim();
     rejectChosenPassword(data.password);
     if (!username || !fullName) throw new Error("Username and full name are required.");
-    const role = data.role === "admin" || data.role === "ceo" ? data.role : "employee";
+    const requested = isAppRole(data.role) ? data.role : "employee";
+    const privileged = isPrivilegedRole(requested);
+    const role = privileged ? "employee" : requested;
     const pending = data.pendingApproval === true;
-    if (pending && role !== "employee") throw new Error("INVALID_ACCOUNT_TRANSITION");
+    if (pending && requested !== "employee") throw new Error("INVALID_ACCOUNT_TRANSITION");
     const password = temporaryPassword();
     const hash = await hashPassword(password);
     return withTransaction(async (sql) => {
@@ -74,7 +78,16 @@ export const createWorker = createServerFn({ method: "POST" })
         where tenant_id = ${admin.tenant_id} and user_id = ${id}`;
       await sql`insert into activity_logs (user_id, kind, detail)
         values (${context.userId}, ${"create_user"}, ${username})`;
-      return { ok: true, userId: id, temporaryPassword: password };
+      let privilegeRequestId: number | null = null;
+      if (privileged) {
+        const [request] = await sql<{ id: number }>`
+          insert into privilege_requests (tenant_id, target_user_id, requested_role, requested_by)
+          values (${admin.tenant_id}, ${id}, ${requested}, ${context.userId})
+          returning id`;
+        privilegeRequestId = request.id;
+        await writeAudit(sql, admin.tenant_id, context.userId, "privilege_request", "profile", id, "allowed", requested);
+      }
+      return { ok: true, userId: id, temporaryPassword: password, privilegeRequestId };
     });
   });
 
@@ -134,10 +147,11 @@ export const changeOwnPassword = createServerFn({ method: "POST" })
   });
 
 export const setWorkerRole = createServerFn({ method: "POST" })
-  .validator((d: { userId: string; role: "admin" | "employee" | "ceo"; title?: string }) => d)
+  .validator((d: { userId: string; role: Role; title?: string }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
+    if (!isAppRole(data.role)) throw new Error("UNKNOWN_ROLE");
     if (data.userId === context.userId && data.role !== "admin") {
       throw new Error("You cannot demote yourself.");
     }
@@ -151,12 +165,78 @@ export const setWorkerRole = createServerFn({ method: "POST" })
           select count(*)::int as c from profiles where tenant_id = ${context.tenantId} and role = 'admin' and active = true`;
         if ((admins[0]?.c ?? 0) <= 1) throw new Error("Cannot demote the last admin.");
       }
+      if (isPrivilegedRole(data.role) && target?.role !== data.role) {
+        const [existing] = await sql<{ id: number }>`
+          select id from privilege_requests
+          where tenant_id = ${context.tenantId} and target_user_id = ${data.userId} and status = 'pending'`;
+        if (existing) return { ok: true, pending: true, privilegeRequestId: existing.id };
+        const [request] = await sql<{ id: number }>`
+          insert into privilege_requests (tenant_id, target_user_id, requested_role, requested_by)
+          values (${context.tenantId}, ${data.userId}, ${data.role}, ${context.userId})
+          returning id`;
+        await writeAudit(sql, context.tenantId, context.userId, "privilege_request", "profile", data.userId, "allowed", data.role);
+        return { ok: true, pending: true, privilegeRequestId: request.id };
+      }
       await sql`update profiles set role = ${data.role},
           title = case when ${data.title !== undefined} then ${data.title ?? null} else title end,
           token_version = token_version + 1
         where tenant_id = ${context.tenantId} and user_id = ${data.userId}`;
       await sql`insert into activity_logs (user_id, kind, detail)
         values (${context.userId}, ${"set_role"}, ${`${data.userId}:${data.role}`})`;
+      return { ok: true, pending: false, privilegeRequestId: null };
+    });
+  });
+
+export const listPrivilegeRequests = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    await requireDesk(context.userId);
+    const sql = await getSql();
+    const rows = await sql<{
+      id: number;
+      target_user_id: string;
+      full_name: string;
+      requested_role: string;
+      requested_by: string;
+      status: string;
+    }>`select r.id, r.target_user_id, p.full_name, r.requested_role, r.requested_by, r.status
+      from privilege_requests r
+      join profiles p on p.tenant_id = r.tenant_id and p.user_id = r.target_user_id
+      where r.tenant_id = ${context.tenantId}
+      order by r.id desc`;
+    return { rows };
+  });
+
+export const decidePrivilegeRequest = createServerFn({ method: "POST" })
+  .validator((d: { requestId: number; decision: "approved" | "rejected" }) => d)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    await requireAdmin(context.userId);
+    return withTransaction(async (sql) => {
+      const [request] = await sql<{
+        id: number;
+        target_user_id: string;
+        requested_role: Role;
+        requested_by: string;
+        status: string;
+      }>`select id, target_user_id, requested_role, requested_by, status
+        from privilege_requests
+        where tenant_id = ${context.tenantId} and id = ${data.requestId} for update`;
+      if (!request) throw new Error("NOT_FOUND");
+      if (request.status !== "pending") throw new Error("ALREADY_DECIDED");
+      denySelfApproval(context.userId, request.requested_by);
+      denySelfApproval(context.userId, request.target_user_id);
+      if (data.decision === "approved") {
+        await requireActiveMember(sql, context.tenantId, request.target_user_id);
+        await sql`update profiles set role = ${request.requested_role}, token_version = token_version + 1
+          where tenant_id = ${context.tenantId} and user_id = ${request.target_user_id}`;
+        await sql`insert into activity_logs (user_id, kind, detail)
+          values (${context.userId}, ${"set_role"}, ${`${request.target_user_id}:${request.requested_role}`})`;
+      }
+      await sql`update privilege_requests
+        set status = ${data.decision}, decided_by = ${context.userId}, decided_at = now()
+        where tenant_id = ${context.tenantId} and id = ${request.id}`;
+      await writeAudit(sql, context.tenantId, context.userId, "privilege_decide", "privilege_request", String(request.id), "allowed", data.decision);
       return { ok: true };
     });
   });

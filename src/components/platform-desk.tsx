@@ -41,6 +41,7 @@ import {
   searchKnowledge,
 } from "@/lib/server/knowledge";
 import { cairoDate } from "@/lib/geo";
+import { createBoard, createBoardTask, getBoard, listBoards, moveBoardTask } from "@/lib/server/boards";
 
 function fail(e: unknown) {
   toast.error(e instanceof Error ? e.message : "Failed");
@@ -343,6 +344,110 @@ export function PlatformDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
         <ul className="grid gap-1 text-sm">{(audit.data?.rows ?? []).map((r) => <li key={r.id}>{r.kind} · {r.outcome}</li>)}</ul>
       </Panel>
     </div>
+  );
+}
+
+export function BoardDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
+  const qc = useQueryClient();
+  const boards = useQuery({ queryKey: ["boards"], queryFn: () => listBoards() });
+  const [name, setName] = useState("");
+  const [selected, setSelected] = useState<number | null>(null);
+  const [title, setTitle] = useState("");
+  const [assignee, setAssignee] = useState("");
+  const board = useQuery({
+    queryKey: ["board", selected],
+    queryFn: () => getBoard({ data: { boardId: selected! } }),
+    enabled: selected != null,
+  });
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["boards"] });
+    qc.invalidateQueries({ queryKey: ["board", selected] });
+  };
+  return (
+    <div className="grid gap-4">
+      <Panel>
+        <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "boards")}</h2>
+        {!viewOnly ? (
+          <div className="mb-3 flex flex-wrap gap-2">
+            <input className="h-11 min-w-40 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder={t(locale, "boardName")} />
+            <Button className="min-h-11" onClick={() => createBoard({ data: { name } }).then((created) => { setName(""); setSelected(created.id); refresh(); }).catch(fail)}>{t(locale, "add")}</Button>
+          </div>
+        ) : null}
+        <ul className="grid gap-2">
+          {(boards.data?.boards ?? []).map((item) => (
+            <li key={item.id}>
+              <button type="button" className="min-h-11 w-full rounded-lg border border-line px-3 text-start text-sm" onClick={() => setSelected(item.id)}>{item.name}</button>
+            </li>
+          ))}
+        </ul>
+      </Panel>
+      {board.data ? (
+        <Panel>
+          <h2 className="mb-2 text-start text-lg font-semibold">{board.data.board.name}</h2>
+          {!viewOnly ? (
+            <div className="mb-3 grid gap-2">
+              <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(locale, "taskTitle")} />
+              <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={assignee} onChange={(e) => setAssignee(e.target.value)} placeholder={t(locale, "userId")} />
+              <Button className="min-h-11" onClick={() => createBoardTask({ data: { boardId: board.data!.board.id, title, assigneeId: assignee || null } }).then(() => { setTitle(""); refresh(); }).catch(fail)}>{t(locale, "addTask")}</Button>
+            </div>
+          ) : null}
+          <div className="grid gap-3 md:grid-cols-3">
+            {board.data.columns.map((column) => (
+              <div key={column.id} className="rounded-lg border border-line p-3">
+                <h3 className="mb-2 text-start text-sm font-semibold">{column.name}</h3>
+                <ul className="grid gap-2">
+                  {board.data!.tasks.filter((task) => task.column_id === column.id).map((task) => (
+                    <li key={task.id} className="rounded-md bg-elevated p-2 text-sm">
+                      <p>{task.title}</p>
+                      <p className="text-muted">{task.assignee_name ?? t(locale, "none")}</p>
+                      {!viewOnly ? (
+                        <select className="mt-2 min-h-11 w-full rounded-lg border border-line bg-surface px-2 text-sm" value={task.column_id ?? ""} onChange={(e) => moveBoardTask({ data: { taskId: task.id, columnId: Number(e.target.value) } }).then(refresh).catch(fail)}>
+                          {board.data!.columns.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+                        </select>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      ) : null}
+    </div>
+  );
+}
+
+export function WorkerBoards({ locale }: { locale: Locale }) {
+  const qc = useQueryClient();
+  const boards = useQuery({ queryKey: ["worker-boards"], queryFn: () => listBoards() });
+  const [selected, setSelected] = useState<number | null>(null);
+  const board = useQuery({
+    queryKey: ["worker-board", selected],
+    queryFn: () => getBoard({ data: { boardId: selected! } }),
+    enabled: selected != null,
+  });
+  if ((boards.data?.boards.length ?? 0) === 0) return null;
+  return (
+    <Panel className="mt-4">
+      <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "boards")}</h2>
+      <div className="mb-3 flex flex-wrap gap-2">
+        {(boards.data?.boards ?? []).map((item) => (
+          <Button key={item.id} variant="outline" className="min-h-11" onClick={() => setSelected(item.id)}>{item.name}</Button>
+        ))}
+      </div>
+      {board.data ? (
+        <ul className="grid gap-2 text-sm">
+          {board.data.tasks.map((task) => (
+            <li key={task.id} className="rounded-lg border border-line p-2">
+              <p>{task.title}</p>
+              <select className="mt-2 min-h-11 w-full rounded-lg border border-line bg-elevated px-2 text-sm" value={task.column_id ?? ""} onChange={(e) => moveBoardTask({ data: { taskId: task.id, columnId: Number(e.target.value) } }).then(() => qc.invalidateQueries({ queryKey: ["worker-board", selected] })).catch(fail)}>
+                {board.data.columns.map((column) => <option key={column.id} value={column.id}>{column.name}</option>)}
+              </select>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </Panel>
   );
 }
 

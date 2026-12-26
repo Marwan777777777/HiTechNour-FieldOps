@@ -119,7 +119,7 @@ export async function canCreateSession(sql: Sql, userId: string) {
 export type Actor = {
   userId: string;
   tenantId: number;
-  role: "admin" | "employee" | "ceo";
+  role: "admin" | "employee" | "ceo" | "manager" | "senior";
   fullName: string;
   maxGpsAccuracyM: number;
 };
@@ -137,7 +137,7 @@ export async function requireActor(
   const rows = await sql<{
     user_id: string;
     tenant_id: number;
-    role: "admin" | "employee" | "ceo";
+    role: "admin" | "employee" | "ceo" | "manager" | "senior";
     full_name: string;
     active: boolean;
     must_change_password: boolean;

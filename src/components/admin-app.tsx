@@ -73,6 +73,8 @@ import {
   resetWorkerPassword,
   setSiteSkillNeed,
   setWorkerRole,
+  listPrivilegeRequests,
+  decidePrivilegeRequest,
   skillCoverage,
   teamRoster,
 } from "@/lib/server/people";
@@ -83,7 +85,7 @@ import type { HomeData } from "@/lib/server/field";
 import { Sheet } from "@/components/ui/sheet";
 import { AdminBroadcast } from "./admin-broadcast";
 import { AdminSchedule } from "./admin-schedule";
-import { AccessDesk, ContractDesk, KnowledgeDesk, OrgDesk, PlatformDesk, ProjectDesk } from "./platform-desk";
+import { AccessDesk, BoardDesk, ContractDesk, KnowledgeDesk, OrgDesk, PlatformDesk, ProjectDesk } from "./platform-desk";
 import { HoursHeat } from "./hours-heat";
 import { OpsMap } from "./ops-map";
 import { WorkerApp } from "./worker-app";
@@ -111,7 +113,8 @@ type AdminTab =
   | "projects"
   | "contracts"
   | "knowledge"
-  | "platform";
+  | "platform"
+  | "boards";
 
 interface NavItem {
   id: AdminTab;
@@ -147,6 +150,7 @@ const NAV_SECTIONS: {
   {
     titleKey: "navPlatform",
     items: [
+      { id: "boards", label: "boards", icon: FolderKanban },
       { id: "projects", label: "projects", icon: FolderKanban },
       { id: "contracts", label: "contracts", icon: FileText },
       { id: "knowledge", label: "knowledge", icon: BookOpen },
@@ -317,6 +321,7 @@ export function AdminApp({
           {tab === "broadcast" ? <AdminBroadcast locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "departments" ? <OrgDesk locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "access" ? <AccessDesk locale={locale} viewOnly={viewOnly} /> : null}
+          {tab === "boards" ? <BoardDesk locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "projects" ? <ProjectDesk locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "contracts" ? <ContractDesk locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "knowledge" ? <KnowledgeDesk locale={locale} viewOnly={viewOnly} /> : null}
@@ -1534,13 +1539,49 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
 }
 
 function asRole(role: string): Role {
-  return role === "admin" || role === "ceo" ? role : "employee";
+  return role === "admin" || role === "ceo" || role === "manager" || role === "senior" ? role : "employee";
 }
 
 function roleLabel(locale: Locale, role: string): Msg {
   if (role === "admin") return "roleAdmin";
   if (role === "ceo") return "roleCeo";
+  if (role === "manager") return "roleManager";
+  if (role === "senior") return "roleSenior";
   return "roleEmployee";
+}
+
+function PrivilegeQueue({
+  locale,
+  viewOnly,
+  actorId,
+  onDone,
+}: {
+  locale: Locale;
+  viewOnly: boolean;
+  actorId: string;
+  onDone: () => void;
+}) {
+  const list = useQuery({ queryKey: ["privilege-requests"], queryFn: () => listPrivilegeRequests() });
+  const pending = (list.data?.rows ?? []).filter((row) => row.status === "pending");
+  if (pending.length === 0) return null;
+  return (
+    <Panel className="mt-3 grid gap-2">
+      <h2 className="text-start text-sm font-semibold">{t(locale, "privilegeRequests")}</h2>
+      {pending.map((row) => (
+        <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>{row.full_name} · {row.requested_role}</span>
+          {!viewOnly && row.requested_by !== actorId ? (
+            <span className="flex gap-2">
+              <Button className="min-h-11" onClick={() => decidePrivilegeRequest({ data: { requestId: row.id, decision: "approved" } }).then(onDone).catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))}>{t(locale, "approve")}</Button>
+              <Button className="min-h-11" variant="outline" onClick={() => decidePrivilegeRequest({ data: { requestId: row.id, decision: "rejected" } }).then(onDone).catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))}>{t(locale, "deny")}</Button>
+            </span>
+          ) : (
+            <span className="text-muted">{t(locale, "privilegePending")}</span>
+          )}
+        </div>
+      ))}
+    </Panel>
+  );
 }
 
 function People({ locale, home }: { locale: Locale; home: HomeData }) {
@@ -1564,6 +1605,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
     void qc.invalidateQueries({ queryKey: ["htn-worker"] });
     void qc.invalidateQueries({ queryKey: ["htn-queue"] });
     void qc.invalidateQueries({ queryKey: ["htn-overview"] });
+    void qc.invalidateQueries({ queryKey: ["privilege-requests"] });
   };
 
   return (
@@ -1572,6 +1614,7 @@ function People({ locale, home }: { locale: Locale; home: HomeData }) {
         <div className="flex items-center justify-between gap-3">
           <h1 className="font-display text-2xl font-semibold">{t(locale, "people")}</h1>
         </div>
+        <PrivilegeQueue locale={locale} viewOnly={viewOnly} actorId={home.me.user_id} onDone={refresh} />
         {selected && mobileListOpen ? (
           <Button
             variant="ghost"
@@ -1726,6 +1769,8 @@ function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }
           }}
         >
           <option value="employee">{t(locale, "roleEmployee")}</option>
+          <option value="manager">{t(locale, "roleManager")}</option>
+          <option value="senior">{t(locale, "roleSenior")}</option>
           <option value="admin">{t(locale, "roleAdmin")}</option>
           <option value="ceo">{t(locale, "roleCeo")}</option>
         </select>
@@ -1883,6 +1928,8 @@ function WorkerDetail({
               onChange={(e) => setNextRole(asRole(e.target.value))}
             >
               <option value="employee">{t(locale, "roleEmployee")}</option>
+              <option value="manager">{t(locale, "roleManager")}</option>
+              <option value="senior">{t(locale, "roleSenior")}</option>
               <option value="admin">{t(locale, "roleAdmin")}</option>
               <option value="ceo">{t(locale, "roleCeo")}</option>
             </select>
@@ -1895,8 +1942,8 @@ function WorkerDetail({
             onClick={async () => {
               setSavingRole(true);
               try {
-                await setWorkerRole({ data: { userId: u.user_id, role: nextRole, title: u.title ?? undefined } });
-                toast.success(t(locale, "saved"));
+                const result = await setWorkerRole({ data: { userId: u.user_id, role: nextRole, title: u.title ?? undefined } });
+                toast.success(result.pending ? t(locale, "privilegePending") : t(locale, "saved"));
                 onDone();
               } catch (e) {
                 toast.error(e instanceof Error ? e.message : "Failed");

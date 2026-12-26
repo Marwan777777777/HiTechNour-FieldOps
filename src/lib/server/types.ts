@@ -1,6 +1,16 @@
-export type Role = "admin" | "employee" | "ceo";
+export type Role = "admin" | "employee" | "ceo" | "manager" | "senior";
+
+export const APP_ROLES: Role[] = ["employee", "manager", "senior", "admin", "ceo"];
 
 export function canSeeAll(role: Role | string | null | undefined) {
+  return role === "admin" || role === "ceo";
+}
+
+export function isAppRole(role: string | null | undefined): role is Role {
+  return APP_ROLES.includes(role as Role);
+}
+
+export function isPrivilegedRole(role: string | null | undefined) {
   return role === "admin" || role === "ceo";
 }
 

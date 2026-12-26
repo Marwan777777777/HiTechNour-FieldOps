@@ -1,0 +1,137 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { compileFunction } from "node:vm";
+import { createRequire } from "node:module";
+import ts from "typescript";
+import { setupTenants, toSql } from "./tenant-test-db.mjs";
+
+function handlers(pg, sql) {
+  const require = createRequire(import.meta.url);
+  const cache = new Map();
+  const chain = () => ({
+    steps: [],
+    client() { return this; },
+    validator() { return this; },
+    middleware(m) {
+      this.steps.push(...m.flatMap((v) => v.steps));
+      return this;
+    },
+    server(fn) {
+      this.steps.push(fn);
+      return this;
+    },
+    handler(fn) {
+      return (userId, data = {}) => {
+        const run = (i, context) =>
+          (this.steps[i] ?? fn)({
+            context,
+            data,
+            next: (args) => run(i + 1, { ...context, ...args.context }),
+          });
+        return run(0, { bearerToken: userId });
+      };
+    },
+  });
+  const mocks = {
+    "@tanstack/react-start": { createServerFn: chain, createMiddleware: chain },
+    "auth/isolation.server": { assertSameSiteRequest() {} },
+    "auth/verify.server": {
+      requireUserId: async (id) => id,
+      UnauthorizedError: class UnauthorizedError extends Error {
+        constructor() { super("Unauthorized"); }
+      },
+    },
+    "@tanstack/react-start/server": {
+      getRequest: () => ({ headers: { get: () => null } }),
+    },
+    db: { getSql: async () => sql, withTransaction: (fn) => pg.transaction((tx) => fn(toSql(tx))) },
+    "better-auth/crypto": {
+      hashPassword: async () => "synthetic",
+      verifyPassword: async () => true,
+    },
+  };
+  function load(id) {
+    if (Object.hasOwn(mocks, id)) return mocks[id];
+    if (cache.has(id)) return cache.get(id);
+    if (id.startsWith("node:") || id === "exceljs") return require(id);
+    const file = new URL("../src/lib/" + id + ".ts", import.meta.url);
+    const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+    });
+    const exported = {};
+    cache.set(id, exported);
+    compileFunction(outputText, ["exports", "require"], { filename: file.pathname })(
+      exported,
+      (spec) => {
+        if (spec.startsWith("@/lib/")) return load(spec.slice(6));
+        if (!spec.startsWith(".")) return load(spec);
+        const path = new URL(spec, file).pathname.split("/src/lib/").pop();
+        return load(path.replace(/\.ts$/, ""));
+      },
+    );
+    return exported;
+  }
+  return Object.assign(
+    {},
+    ...["boards", "people", "admin", "field"].map((name) => load("server/" + name)),
+  );
+}
+
+test("boards, manager and senior roles, and dual-control privilege", async (t) => {
+  const { pg, sql } = await setupTenants();
+  t.after(() => pg.close());
+  const h = handlers(pg, sql);
+  await sql`insert into profiles (user_id, full_name, role, active, tenant_id) values
+    ('htn_admin2', 'HTN Admin Two', 'admin', true, 1),
+    ('htn_ceo', 'HTN CEO', 'ceo', true, 1),
+    ('htn_mgr', 'HTN Manager', 'manager', true, 1),
+    ('htn_sen', 'HTN Senior', 'senior', true, 1)`;
+
+  await t.test("manager and senior stay field roles without desk reads", async () => {
+    await assert.rejects(h.listWorkers("htn_mgr"), /FORBIDDEN/);
+    await assert.rejects(h.listWorkers("htn_sen"), /FORBIDDEN/);
+    await assert.rejects(h.createBoard("htn_mgr", { name: "Nope" }), /FORBIDDEN/);
+    await assert.rejects(h.createBoard("htn_ceo", { name: "Nope" }), /FORBIDDEN/);
+    const created = await h.createWorker("htn_admin", { username: "field-mgr", fullName: "Field Manager", role: "manager" });
+    assert.equal((await sql`select role from profiles where user_id=${created.userId}`)[0].role, "manager");
+  });
+
+  await t.test("admin creates a board and assigned worker can move a task", async () => {
+    const board = await h.createBoard("htn_admin", { name: "Install board" });
+    const listed = await h.getBoard("htn_admin", { boardId: board.id });
+    assert.equal(listed.columns.length, 3);
+    const task = await h.createBoardTask("htn_admin", {
+      boardId: board.id,
+      title: "Pull cable",
+      assigneeId: "htn_eng",
+    });
+    const workerView = await h.getBoard("htn_eng", { boardId: board.id });
+    assert.equal(workerView.count, 1);
+    const doing = listed.columns.find((c) => c.name === "In progress");
+    await h.moveBoardTask("htn_eng", { taskId: task.id, columnId: doing.id });
+    assert.equal((await sql`select status, column_id from tasks where id=${task.id}`)[0].column_id, doing.id);
+    await assert.rejects(h.getBoard("htn_mgr", { boardId: board.id }), /FORBIDDEN/);
+    await assert.rejects(h.createBoard("acme_admin", { name: "Install board" }).then(async (foreign) => {
+      await h.getBoard("htn_admin", { boardId: foreign.id });
+    }), /BOARD_NOT_FOUND/);
+    const ceo = await h.listBoards("htn_ceo");
+    assert.equal(ceo.boards.some((b) => b.id === board.id), true);
+  });
+
+  await t.test("second admin must approve a privilege increase", async () => {
+    const pending = await h.setWorkerRole("htn_admin", { userId: "htn_eng", role: "admin" });
+    assert.equal(pending.pending, true);
+    assert.equal((await sql`select role from profiles where user_id='htn_eng'`)[0].role, "employee");
+    await assert.rejects(
+      h.decidePrivilegeRequest("htn_admin", { requestId: pending.privilegeRequestId, decision: "approved" }),
+      /SELF_APPROVAL/,
+    );
+    await h.decidePrivilegeRequest("htn_admin2", { requestId: pending.privilegeRequestId, decision: "approved" });
+    assert.equal((await sql`select role from profiles where user_id='htn_eng'`)[0].role, "admin");
+    await assert.rejects(
+      h.decidePrivilegeRequest("htn_admin2", { requestId: pending.privilegeRequestId, decision: "rejected" }),
+      /ALREADY_DECIDED/,
+    );
+  });
+});

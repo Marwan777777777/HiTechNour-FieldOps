@@ -23,15 +23,23 @@ The later product direction is a project-management platform that keeps field op
 - Approvals and the independent reviewer are the admin account.
 - Roles are chosen inside the application: CEO, manager, senior, and others as needed. Administrators can edit current users.
 - The first project-management slice is tasks and boards. Other areas still matter.
-- No extra grants were invented from these answers. Manager and senior are not yet application roles.
+- No extra grants were invented from these answers. Manager and senior are field roles. They do not receive company-wide desk access.
+
+## Landed after F02–F10
+
+- Administrators can create and edit `manager` and `senior` roles on current users.
+- Promoting someone to `admin` or `ceo` creates a privilege request. A different admin account must approve it. The requester cannot approve their own request.
+- Boards hold tasks in To do, In progress and Done. Site work orders stay on the existing task rows. Assigned workers can move their own board tasks. CEO can view boards and cannot create them.
 
 ## Still unfinished
 
 1. Which departments and managers participate first, and the confirmed reporting lines. The directory stays empty until an administrator enters units. Pre-sales and Installation are not seeded.
 2. Confirmed HR handoff owners. The staffing grant exists; no person was assigned.
-3. Dual-control privilege increases using a second admin account are not wired yet.
-4. Manager and senior roles, and in-app role editing beyond the current admin, employee and CEO set.
-5. Tasks and boards as the first project-management slice.
+3. Concurrent projects sharing a site: schema allows it; costing and shared-report rules are unconfirmed.
+4. Domain ownership proof and commercial onboarding of a second company.
+5. Multi-employer identity.
+6. Browser administration, hosted sessions and production data.
+7. The remaining Zoho, ClickUp, Asana and Monday feature set beyond tasks and boards.
 6. Concurrent projects sharing a site: schema allows it; costing and shared-report rules are unconfirmed.
 7. Domain ownership proof and commercial onboarding of a second company.
 8. Multi-employer identity.
