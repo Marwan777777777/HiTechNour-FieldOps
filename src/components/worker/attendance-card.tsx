@@ -88,10 +88,11 @@ function statusLabel(
 ): string {
   switch (state) {
     case "ready_check_in":
-      return t(locale, "statusVerified");
+      return t(locale, gpsStatus === "verified" ? "statusVerified" : "gpsEstimate");
     case "ready_check_out":
       return t(locale, "statusActiveShift");
     case "eligible_review":
+      return t(locale, "approvalNeeded");
     case "weak_gps_blocked":
       return t(locale, "statusWeakGps");
     case "outside_geofence":
@@ -114,6 +115,8 @@ function statusLabel(
       return t(locale, "statusSavedOnDevice");
     case "synchronizing":
       return t(locale, "statusSyncing");
+    case "review_submitted":
+      return t(locale, "pendingReview");
     case "accepted_refreshing":
       return t(locale, "statusAcceptedRefreshing");
     case "rejected":
@@ -204,6 +207,7 @@ export function AttendanceCard({
         ? `${t(locale, "attendanceRejected")} ${rejectionReasonText}`
         : t(locale, "attendanceRejected");
     }
+    if (cardState === "review_submitted") return t(locale, "reviewRequestSubmitted");
     if (cardState === "accepted_refreshing") return t(locale, "acceptedRefreshingHint");
     if (cardState === "synchronizing") {
       return `${t(locale, "syncingHint")} ${t(locale, "serverTimeNote")}`;
@@ -235,6 +239,8 @@ export function AttendanceCard({
       const dist = Math.max(1, gps.distanceToBoundaryMeters ?? 1);
       return t(locale, "locMoveCloser").replace("{dist}", String(dist));
     }
+    if (cardState === "eligible_review" && gps.effectiveAdvisoryState === "ready" && attendanceState.supervisorReview.latestPending?.type !== "check_in") return t(locale, "gpsTooCoarse");
+    if (cardState === "eligible_review" && !isCheckedIn && attendanceState.supervisorReview.latestPending?.type === "check_in") return t(locale, "checkoutNeedsReview");
     if (cardState === "eligible_review" || cardState === "weak_gps_blocked") {
       const acc = gps.accuracyMeters ?? 0;
       if (acc >= APPROXIMATE_ACCURACY_M) {
@@ -246,6 +252,7 @@ export function AttendanceCard({
       return t(locale, "locIndoorReviewNotice").replace("{acc}", String(acc));
     }
     if (gps.isStale) return t(locale, "staleLocationHint");
+    if (cardState === "ready_check_in" && gps.status !== "verified") return t(locale, "gpsEstimateHint");
     if (siteCtx.needsVisibleChoice && site) {
       return siteCtx.attendanceSource === "nearest_suggestion"
         ? t(locale, "nearestSuggestionHint")
@@ -257,6 +264,7 @@ export function AttendanceCard({
   // Primary button label & styling
   function renderPrimaryButton() {
     if (primaryAction.kind === "none") return null;
+    if (cardState === "review_submitted" && !queue.refreshFailed) return null;
 
     const targetSuffix = site ? ` · ${site.name}` : "";
     let label = "";
@@ -275,8 +283,8 @@ export function AttendanceCard({
         btnClass = "wk-checkout-btn";
         break;
       case "send_for_approval":
-        label = `${t(locale, isCheckedIn || attendanceState.supervisorReview.hasPendingCheckIn ? "punchSendOutBtn" : "punchSendInBtn")}${targetSuffix}`;
-        icon = isCheckedIn ? (
+        label = `${t(locale, isCheckedIn || attendanceState.supervisorReview.latestPending?.type === "check_in" ? "punchSendOutBtn" : "punchSendInBtn")}${targetSuffix}`;
+        icon = isCheckedIn || attendanceState.supervisorReview.latestPending?.type === "check_in" ? (
           <LogOut className="size-4 shrink-0" />
         ) : (
           <LogIn className="size-4 shrink-0" />
@@ -351,7 +359,7 @@ export function AttendanceCard({
   }
 
   function renderStatusIcon() {
-    if (cardState === "ready_check_in") return <CheckCircle2 className="size-3.5 shrink-0" />;
+    if (cardState === "ready_check_in" && attendanceState.showGpsReadyBadge) return <CheckCircle2 className="size-3.5 shrink-0" />;
     if (cardState === "ready_check_out") return <Clock className="size-3.5 shrink-0" />;
     if (cardState === "permission_denied") return <MapPinOff className="size-3.5 shrink-0" />;
     if (cardState === "waiting_for_connection") return <WifiOff className="size-3.5 shrink-0" />;
@@ -533,9 +541,12 @@ export function AttendanceCard({
 
       {/* Concise supporting guidance (omitted when coexisting recovery banner already explains the queued check-out) */}
       {support && !hasCoexistingCheckoutSync ? (
-        <p className="mt-2 text-xs leading-relaxed text-muted">{support}</p>
+        <p role="status" className="mt-2 text-sm leading-relaxed text-muted">{support}</p>
       ) : null}
 
+      {queue.refreshFailed && cardState !== "refresh_failed" && !hasCoexistingCheckoutSync && (
+        <p role="alert" className="mt-2 text-sm text-warn">{t(locale, "loadError")}</p>
+      )}
       {cardState === "device_pending" && deviceId ? (
         <div
           dir="ltr"

@@ -14,7 +14,24 @@ function plan(d: number, r: number, a: number, extra: Partial<Parameters<typeof 
 describe("planPunch", () => {
   it("good fix checks in directly", () => assert.equal(plan(10, 500, 8).mode, "direct"));
   it("approximate fix touching the site is pending", () => assert.equal(plan(0, 500, 2000).mode, "pending"));
-  it("indoor 50-150m fix is pending", () => assert.equal(plan(40, 50, 120).mode, "pending"));
+  it("submits ordinary overlapping indoor fixes within the tenant limit directly", () => {
+    for (const accuracy of [51, 80, 110, 120, 150]) {
+      assert.equal(plan(40, 50, accuracy).mode, "direct");
+    }
+    assert.equal(plan(180, 100, 90).mode, "direct");
+    assert.equal(plan(160, 100, 60).mode, "direct");
+    assert.equal(plan(161, 100, 60).mode, "blocked");
+    assert.equal(plan(111, 100, 8).mode, "blocked");
+  });
+  it("keeps the configured cap, large-site exception and pending shift rules", () => {
+    assert.equal(plan(10, 100, 151).mode, "pending");
+    assert.equal(plan(10, 100, 40, { maxAccuracyMeters: 30 }).mode, "pending");
+    assert.equal(plan(10, 100, 185, { maxAccuracyMeters: 200 }).mode, "direct");
+    assert.equal(plan(10, 800, 200).mode, "direct");
+    assert.equal(plan(10, 100, 90, { pending: [{type: "check_in"}] }).mode, "pending");
+    assert.equal(plan(10, 100, 90, { mock: true }).mode, "blocked");
+    for (const a of [NaN, Infinity, 0, -5]) assert.equal(plan(10, 100, a).mode, "blocked");
+  });
   it("approximate fix far from the site is blocked", () => assert.equal(plan(26000, 500, 2000).mode, "blocked"));
   it("mock reading cannot request a check-in", () => assert.equal(plan(0, 500, 2000, { mock: true }).mode, "blocked"));
   it("precise outside is blocked", () => assert.equal(plan(900, 500, 10).mode, "blocked"));

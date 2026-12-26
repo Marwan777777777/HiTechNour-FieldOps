@@ -1059,7 +1059,11 @@ export function Workspace({
       start("report", {}, permittedSite.id);
     };
 
-    const visibleAssignments = todayAssignments.filter((a) => Boolean(a.task || a.notes));
+    // Keep instructions even when the same task title appears in the actionable list.
+    const visibleAssignments = todayAssignments.map((a) =>
+      a.task && dateTasks.some((x) => x.site_id === a.site_id && x.title.trim() === a.task?.trim())
+        ? { ...a, task: null } : a
+    ).filter((a) => Boolean(a.task || a.notes));
 
     return (
       <div className="mt-3 min-w-0">
@@ -1100,8 +1104,9 @@ export function Workspace({
                 key={`assign-${a.id}`}
                 className="rounded-xl border border-line bg-elevated/70 px-3 py-2 text-xs"
               >
+                <p className="text-xs font-medium text-muted">{t(locale, "instructions")}</p>
                 {a.task ? <p className="font-semibold text-fg">{a.task}</p> : null}
-                {a.notes ? <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{a.notes}</p> : null}
+                {a.notes ? <p className="mt-0.5 text-sm leading-relaxed text-fg">{a.notes}</p> : null}
               </div>
             ))}
 

@@ -163,6 +163,26 @@ function makeInput(
 }
 
 describe("resolveWorkerAttendanceState (presentation-only resolver)", () => {
+  it("allows an in-site 110m fix during refinement without claiming precise GPS", () => {
+    const result = resolveWorkerAttendanceState(makeInput({ pos: makePos(110), gpsPhase: "acquiring" }));
+    assert.equal(result.cardState, "ready_check_in");
+    assert.equal(result.primaryAction.kind, "punch_check_in");
+    assert.equal(result.showGpsReadyBadge, false);
+  });
+
+  it("separates submission of a review from approval while refreshing", () => {
+    for (const code of ["pending", "approved"]) {
+      const item = makePending("check_in", { kind: "review",
+        receipt: { clientEventId: "receipt", outcome: "accepted", code } });
+      const result = resolveWorkerAttendanceState(makeInput({
+        queue: { ...makeInput().queue, item, blocked: true, refreshFailed: true }
+      }));
+      assert.equal(result.cardState, code === "pending" ? "review_submitted" : "accepted_refreshing");
+      assert.equal(result.activeShift.confirmed, false);
+      assert.equal(result.primaryAction.kind, "retry_sync");
+    }
+  });
+
   it("previously denied permission NEVER shows Locating even when gpsPhase is idle and pos is null", () => {
     const res = resolveWorkerAttendanceState(
       makeInput({
@@ -192,9 +212,9 @@ describe("resolveWorkerAttendanceState (presentation-only resolver)", () => {
   });
 
   it("weak GPS touching site shows ONE primary action (send_for_approval) and keeps Retry GPS + review secondary", () => {
-    // R=100, D=20, A=110 -> indoor_review, planPunch returns mode: "pending"
+    // Above the default 150m tenant cap.
     const res = resolveWorkerAttendanceState(
-      makeInput({ pos: makePos(110), distanceMeters: 20 }),
+      makeInput({ pos: makePos(160), distanceMeters: 20 }),
     );
 
     assert.equal(res.cardState, "eligible_review");

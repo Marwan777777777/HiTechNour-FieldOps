@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { AlertsBell } from "./alerts-bell";
 import { BiometricGate } from "./biometric-gate";
 import { BrandMark } from "./chrome";
+import { workerAccent } from "@/lib/worker-accent";
 import { WorkerApp } from "./worker-app";
 import { WorkerHeader } from "./worker/worker-header";
 
@@ -56,10 +57,12 @@ function FieldShell({ email, displayName }: { email?: string; displayName?: stri
    const root=document.documentElement
    root.dataset.theme=theme
    document.querySelector('meta[name=theme-color]')?.setAttribute('content',theme==='dark'?'#070B12':'#F6F8FC')
-   if(branding&&/^#[0-9a-f]{6}$/i.test(branding.primaryColor))root.style.setProperty('--tenant-brand',branding.primaryColor)
+   const color = home?.me.role === "admin" ? branding?.primaryColor
+     : workerAccent(branding?.primaryColor, theme === "dark");
+   if(color && /^#[0-9a-f]{6}$/i.test(color)) root.style.setProperty("--tenant-brand", color)
    else root.style.removeProperty('--tenant-brand')
    return ()=>{root.style.removeProperty('--tenant-brand')}
-  },[theme,branding])
+  },[theme,branding,home?.me.role])
   const boot = useQuery({
     queryKey: ["htn-home"],
     queryFn: async () =>

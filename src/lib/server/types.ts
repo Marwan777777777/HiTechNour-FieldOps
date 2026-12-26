@@ -30,6 +30,7 @@ export type Site = {
   lat: number;
   lng: number;
   radius_meters: number;
+  max_gps_accuracy_m?: number | null;
   active: boolean;
   group_id?: number | null;
   group_name?: string | null;

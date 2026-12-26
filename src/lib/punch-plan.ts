@@ -1,3 +1,4 @@
+import { assessGpsFix, isInsideGeofence } from "./geo.ts";
 import type { GpsAdvisoryState } from "./geo-advisory.ts";
 
 /** At or above this, the fix is almost certainly "approximate location". */
@@ -22,6 +23,7 @@ export function planPunch(input: {
   radius: number;
   accuracy: number | null;
   mock?: boolean;
+  maxAccuracyMeters?: number | null;
 }): PunchPlan {
   const latest = input.pending[0]?.type;
   if (input.isCheckedIn && latest === "check_out") return { type: "check_out", mode: "waiting" };
@@ -33,13 +35,20 @@ export function planPunch(input: {
   const plan = (mode: PunchPlan["mode"]): PunchPlan => ({ type, mode });
 
   const { distance, radius, accuracy } = input;
-  if (distance == null || accuracy == null || !(accuracy > 0)) return plan("blocked");
-  if (input.canPunch) return plan(checkInPending ? "pending" : "direct");
+  if (input.mock || distance == null || !Number.isFinite(distance) || distance < 0 ||
+      !Number.isFinite(radius) || radius <= 0 || accuracy == null ||
+      !Number.isFinite(accuracy) || accuracy <= 0) return plan("blocked");
+  if (!input.canPunch && input.state !== "indoor_review" &&
+      input.state !== "insufficient_accuracy") return plan("blocked");
 
-  const poor = input.state === "indoor_review" || input.state === "insufficient_accuracy";
-  // The accuracy circle must at least touch the site.
-  if (!poor || distance - accuracy > radius) return plan("blocked");
-  if (type === "check_in") return plan(input.mock ? "blocked" : "pending");
-  // Check-outs go through (server flags them) so shifts do not stay open.
-  return plan(checkInPending ? "pending" : "direct");
+  // A GPS advisory describes precision, not whether a supervisor is required.
+  // Mirror processCheckin's accuracy and overlap checks. Only its receipt confirms a punch.
+  const fix = assessGpsFix({
+    type, distanceMeters: distance, radiusMeters: radius, accuracyMeters: accuracy,
+    maxAccuracyMeters: input.maxAccuracyMeters ?? undefined,
+  });
+  const overlaps = distance - accuracy <= radius;
+  if (!isInsideGeofence(distance, radius, accuracy) && !overlaps) return plan("blocked");
+  if (!fix.ok || checkInPending) return plan("pending");
+  return plan("direct");
 }

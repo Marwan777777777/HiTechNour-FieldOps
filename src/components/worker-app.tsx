@@ -2,15 +2,16 @@ import { Workspace } from "./operations";
 import { compressImage } from "@/lib/compress-image";
 import { Clock, Info, MapPin, Palmtree, Phone } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Empty, FlagChip, Kicker, Panel } from "@/components/chrome";
 import { Skeleton } from "@/components/ui/skeleton";
-import { haversineMeters, isInsideGeofence } from "@/lib/geo";
+import { cairoDate, haversineMeters, isInsideGeofence } from "@/lib/geo";
 import { type Locale, t } from "@/lib/i18n";
 import { useAttendanceQueue } from "@/lib/use-attendance-queue";
 import {
+  refreshHome,
   loadAssignments,
   loadHistory,
   loadNotifications,
@@ -27,6 +28,7 @@ import { HoursHeat } from "./hours-heat";
 import { clientEventId } from "@/lib/utils";
 import { getDeviceId, punchMessage, signDeviceProof } from "@/lib/device-bind";
 import { evaluateGpsAdvisory } from "@/lib/geo-advisory";
+import { GPS_CONFIG } from "@/lib/gps-acquisition";
 import { useGpsAcquisition } from "@/lib/use-gps-acquisition";
 import { planPunch } from "@/lib/punch-plan";
 import { AttendanceCard } from "./worker/attendance-card";
@@ -100,6 +102,45 @@ export function WorkerApp({
   const queue = useAttendanceQueue(home, locale, onHome);
   const gps = useGpsAcquisition();
   const [tab, setTab] = useState<Tab>("home");
+
+  const client = useQueryClient();
+  // Queue recovery owns home while an event is unsettled. Discard late reads
+  // across a punch, account switch, profile update or lock.
+  useEffect(() => {
+    if (embedded || queue.blocked) return;
+    let disposed = false;
+    let running = false;
+    let lastRead = Date.now();
+    const refresh = async () => {
+      if (running || document.hidden || !navigator.onLine) return;
+      running = true;
+      try {
+        const next = await refreshHome();
+        if (disposed || next.me.user_id !== home.me.user_id || next.me.tenant_id !== home.me.tenant_id) return;
+        lastRead = Date.now();
+        onHome(next);
+        for (const key of [["operations", home.me.user_id], ["htn-jobs"], ["htn-my-leave"]]) {
+          void client.invalidateQueries({ queryKey: key });
+        }
+      } catch {
+        // Keep the last authenticated view usable on a transient disconnect.
+      } finally {
+        running = false;
+      }
+    };
+    const tick = () => {
+      if (cairoDate() !== home.today || Date.now() - lastRead >= 300_000) void refresh();
+    };
+    const timer = window.setInterval(tick, 30_000);
+    window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [home, queue.blocked, embedded, client, onHome]);
 
   const scope = useMemo(
     () => ({
@@ -314,6 +355,15 @@ function HomeTab({
   onLockAttendanceSite: (siteId: number | null) => void;
 }) {
   const pos = gps.reading;
+  // Re-evaluate the age label even when a stationary phone stops emitting fixes.
+  const [, refreshAge] = useState(0);
+  useEffect(() => {
+    if (!pos) return;
+    const remaining = Date.parse(pos.gpsFixAt) + GPS_CONFIG.bestStaleMs - Date.now();
+    if (!Number.isFinite(remaining) || remaining < 0) return;
+    const timer = window.setTimeout(() => refreshAge((n) => n + 1), remaining + 10);
+    return () => window.clearTimeout(timer);
+  }, [pos]);
   const requestLocation = gps.start;
   const didAutoExpand = useRef(false);
 
@@ -377,6 +427,7 @@ function HomeTab({
     pending: home.pendingRequests ?? [],
     state: gpsAdvisory.state,
     canPunch: gpsAdvisory.canPunch,
+    maxAccuracyMeters: site?.max_gps_accuracy_m,
     distance: dist,
     radius: site?.radius_meters ?? 50,
     accuracy: pos?.accuracy ?? null,
@@ -395,7 +446,7 @@ function HomeTab({
       );
       // A poor-accuracy check-out may sit outside the capped buffer; the plan
       // already required its accuracy circle to touch the site.
-      if (!here && plan.mode !== "direct") throw new Error(t(locale, "mustBeInside"));
+      if (plan.mode !== "direct" || (!here && dist != null && dist - pos.accuracy > site.radius_meters)) throw new Error(t(locale, "mustBeInside"));
       const eventId = clientEventId();
       const deviceId = await getDeviceId();
       const proof = await signDeviceProof(
@@ -726,7 +777,11 @@ function HomeTab({
             <Button
               type="button"
               className="flex-1 text-xs"
-              disabled={punch.isPending || submittingReview || queue.blocked || !pos || !site}
+              disabled={punch.isPending || submittingReview || queue.blocked || !pos || !site ||
+                attendanceState.primaryAction.disabled ||
+                (crossSiteConfirmAction === "punch"
+                  ? attendanceState.primaryAction.kind !== "punch_check_out"
+                  : attendanceState.primaryAction.kind !== "send_for_approval")}
               onClick={() => {
                 const action = crossSiteConfirmAction;
                 setCrossSiteConfirmAction(null);
@@ -1063,11 +1118,13 @@ function ReportsTab({
     setDraftSiteId(selectedSiteId ?? home.sites[0]?.id);
   }, [hasDraft, selectedSiteId, home.sites]);
 
-  const targetSite = home.sites.find((s) => s.id === draftSiteId) ?? home.sites[0];
+  const targetSite = home.sites.find((s) => s.id === draftSiteId);
+  const needsSite = hasDraft && draftSiteId != null && !targetSite;
   const q = useQuery({ queryKey: ["htn-reports"], queryFn: () => loadReports(), enabled: active });
   const submit = useMutation({
-    mutationFn: () =>
-      submitReport({
+    mutationFn: () => {
+      if (needsSite) throw new Error(t(locale, "draftSiteChanged"));
+      return submitReport({
         data: {
           title,
           body,
@@ -1077,7 +1134,8 @@ function ReportsTab({
           priority,
           photoData: photo,
         },
-      }),
+      });
+    },
     onSuccess: () => {
       toast.success(t(locale, "reportSubmitted"));
       setTitle("");
@@ -1093,6 +1151,16 @@ function ReportsTab({
       <SurveyList locale={locale} />
       <Panel>
         <Kicker>{t(locale, "reports")}</Kicker>
+        {needsSite && (
+          <label className="mb-3 grid gap-2 text-sm text-warn">
+            {t(locale, "draftSiteChanged")}
+            <select className="min-h-11 rounded-lg bg-elevated px-3 text-fg" value=""
+              onChange={(e) => setDraftSiteId(Number(e.target.value))}>
+              <option value="" disabled>{t(locale, "selectSite")}</option>
+              {home.sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+        )}
         {targetSite ? (
           <div className="mb-2 flex items-center justify-between rounded-lg border border-line bg-elevated px-3 py-2 text-xs">
             <span className="text-muted">{t(locale, "site")}</span>
@@ -1162,7 +1230,7 @@ function ReportsTab({
           />
         </label>
         {photo ? <img src={photo} alt="" className="mt-2 max-h-32 rounded-lg object-cover" /> : null}
-        <Button className="mt-3 w-full" disabled={submit.isPending} onClick={() => submit.mutate()}>
+        <Button className="mt-3 w-full" disabled={needsSite || submit.isPending} onClick={() => submit.mutate()}>
           {t(locale, "submitReport")}
         </Button>
       </Panel>

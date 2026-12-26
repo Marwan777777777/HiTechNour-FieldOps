@@ -10,6 +10,7 @@ export type SyncPresentationState =
   | "saved_on_device"
   | "waiting_for_connection"
   | "synchronizing"
+  | "review_submitted"
   | "accepted_refreshing"
   | "rejected"
   | "session_expired"
@@ -19,6 +20,7 @@ export type AttendanceCardState =
   | "storage_error"
   | "session_expired"
   | "rejected"
+  | "review_submitted"
   | "accepted_refreshing"
   | "synchronizing"
   | "waiting_for_connection"
@@ -155,7 +157,7 @@ export type WorkerAttendancePresentation = {
     latestPending: AttendanceRequestRow | null;
   };
 
-  /** Coexisting offline/sync recovery facts (all 8 states distinguished). */
+  /** Coexisting offline/sync recovery facts (including submitted reviews). */
   sync: {
     state: SyncPresentationState;
     queuedType: "check_in" | "check_out" | null;
@@ -198,7 +200,8 @@ function resolveSyncState(
     if (rejected) {
       state = "rejected";
     } else if (accepted) {
-      state = "accepted_refreshing";
+      state = item.attempt.kind === "review" && receipt.code !== "approved"
+        ? "review_submitted" : "accepted_refreshing";
     } else if (receipt?.code === "SESSION") {
       state = "session_expired";
     } else if (queue.busy) {
@@ -316,6 +319,7 @@ export function resolveWorkerAttendanceState(
     gpsPhase,
     permState,
     pos,
+    distanceMeters,
     gpsAdvisory,
     plan,
     queue,
@@ -406,9 +410,9 @@ export function resolveWorkerAttendanceState(
       { isBlockedOrRecovering: true, showGpsReadyBadge: false },
     );
   }
-  if (sync.state === "accepted_refreshing") {
+  if (sync.state === "accepted_refreshing" || sync.state === "review_submitted") {
     return build(
-      "accepted_refreshing",
+      sync.state,
       "info",
       { kind: "retry_sync", disabled: queue.busy },
       [],
@@ -518,7 +522,8 @@ export function resolveWorkerAttendanceState(
       { isBlockedOrRecovering: true, showGpsReadyBadge: false },
     );
   }
-  if (!pos || (gpsPhase === "acquiring" && pos.accuracy > GPS_CONFIG.goodAccuracyM)) {
+  if (!pos || (gpsPhase === "acquiring" && pos.accuracy > GPS_CONFIG.goodAccuracyM &&
+      !(plan.mode === "direct" && distanceMeters != null && attendanceSite && distanceMeters <= attendanceSite.radius_meters))) {
     return build(
       "gps_acquiring",
       "info",
@@ -541,7 +546,7 @@ export function resolveWorkerAttendanceState(
       gps.isStale || gpsAdvisory.state !== "ready" ? ["retry_gps"] : [],
       {
         isBlockedOrRecovering: false,
-        showGpsReadyBadge: gpsAdvisory.state === "ready" && !queue.blocked,
+        showGpsReadyBadge: gpsAdvisory.state === "ready" && !gps.isStale && !queue.blocked,
       },
     );
   }

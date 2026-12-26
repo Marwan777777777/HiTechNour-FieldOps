@@ -84,8 +84,8 @@ async function loadHome(userId: string) {
 
   const [allSites, todayAssign, lastCheck, history, unread, pendingRequests, rejectedPunchBoundaries] = await Promise.all([
     sql<Site>`select s.id, s.name, s.address, s.lat, s.lng, s.radius_meters, s.active,
-             s.group_id, g.name as group_name
-      from sites s
+             s.group_id, g.name as group_name, o.max_gps_accuracy_m
+      from sites s join organizations o on o.id = s.tenant_id
       left join site_groups g on g.id = s.group_id and g.tenant_id = s.tenant_id
       where s.active = true and s.tenant_id = ${me.tenant_id}
       order by g.name nulls last, s.name`,
