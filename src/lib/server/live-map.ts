@@ -45,8 +45,8 @@ type Row = {
   title: string | null;
   phone: string | null;
   checked_in_at: string;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
   accuracy_meters: number | null;
   distance_meters: number;
   flagged: boolean;
@@ -94,8 +94,11 @@ export async function loadLiveMap(sql: Sql, actor: Actor, now = new Date()): Pro
   ]);
 
   const isAdmin = canSeeAll(actor.role);
+  const siteById = new Map(sites.map((s) => [s.id, s]));
   const bySite = new Map<number, LiveMapEngineer[]>();
   for (const r of rows) {
+    const site = siteById.get(r.site_id);
+    if (!site) continue;
     const list = bySite.get(r.site_id) ?? [];
     list.push({
       userId: r.user_id,
@@ -104,8 +107,8 @@ export async function loadLiveMap(sql: Sql, actor: Actor, now = new Date()): Pro
       title: r.title,
       phone: isAdmin ? r.phone : null,
       checkedInAt: r.checked_in_at,
-      lat: r.lat,
-      lng: r.lng,
+      lat: r.lat ?? site.lat,
+      lng: r.lng ?? site.lng,
       accuracyMeters: r.accuracy_meters,
       distanceMeters: Math.round(r.distance_meters),
       flagged: r.flagged,

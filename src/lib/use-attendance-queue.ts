@@ -140,7 +140,9 @@ export function useAttendanceQueue(
           toast.success(
             t(
               locale,
-              current.attempt.kind === "review" && receipt.code !== "approved"
+              current.attempt.kind === "missed_punch" && receipt.code !== "approved"
+                ? "missedPunchSubmitted"
+                : current.attempt.kind === "review" && receipt.code !== "approved"
                 ? "reviewRequestSubmitted"
                 : "confirmed",
             ),

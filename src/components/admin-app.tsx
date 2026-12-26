@@ -30,7 +30,7 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recha
 import { Button } from "@/components/ui/button";
 import { Empty, FlagChip, Kicker, Panel, Stat } from "@/components/chrome";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cairoDate, cairoTimeStr, cairoToIso, needsMapsExpand, parseGoogleMapsUrl } from "@/lib/geo";
+import { addCairoDays, cairoDate, cairoTimeStr, cairoToIso, needsMapsExpand, parseGoogleMapsUrl } from "@/lib/geo";
 import { decisionReasons, transitions, type AccountChange, type AccountState, type AccountAction, type DecisionReason } from "@/lib/account-lifecycle";
 import { type Locale, type Msg, t } from "@/lib/i18n";
 import {
@@ -995,6 +995,7 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
     type: string;
     request_kind?: string;
     attempted_at: string;
+    created_at?: string;
     reason: string;
     accuracy_meters: number | null;
     distance_meters: number | null;
@@ -1013,7 +1014,7 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const pendingPeople = q.data?.pendingPeople ?? [];
   const flagged = q.data?.flagged ?? [];
   const allRequests = attRequests.data?.rows ?? [];
-  const reviewRequests = allRequests.filter((r) => r.request_kind === "review_request");
+  const reviewRequests = allRequests.filter((r) => r.request_kind === "review_request" || r.request_kind === "missed_punch");
   const rejectedPunches = allRequests.filter((r) => r.request_kind === "rejected_punch");
   const totalCount = reviewRequests.length + flagged.length + rejectedPunches.length + pendingPeople.length;
 
@@ -1163,22 +1164,46 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
                           <span className="font-semibold text-sm text-fg">{r.full_name}</span>
                           <span className="font-mono text-xs text-muted">· {r.phone || r.email || ""}</span>
                           <StatusChip size="sm" variant="info">
-                            {t(locale, "reviewRequestsTab")}
+                            {r.request_kind === "missed_punch" ? t(locale, "missedPunchKind") : t(locale, "reviewRequestsTab")}
                           </StatusChip>
                           <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] font-semibold text-muted uppercase">
                             {r.type === "check_in" ? t(locale, "checkIn") : t(locale, "checkOut")}
                           </span>
                         </div>
                         <p className="text-xs text-muted">
-                          <span className="font-semibold text-fg">{r.site_name}</span> ·{" "}
-                          <span className="font-mono">
-                            {new Date(r.attempted_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US")}
-                          </span>
+                          <span className="font-semibold text-fg">{r.site_name}</span>
+                          {r.request_kind === "missed_punch" ? (
+                            <>
+                              {" · "}
+                              {t(locale, "requestedTime")}:{" "}
+                              <span className="font-mono">
+                                {new Date(r.attempted_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US", { timeZone: "Africa/Cairo" })}
+                              </span>
+                              {" · "}
+                              {t(locale, "recordedTime")}:{" "}
+                              <span className="font-mono">
+                                {new Date(r.created_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US", { timeZone: "Africa/Cairo" })}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              {" · "}
+                              <span className="font-mono">
+                                {new Date(r.attempted_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US")}
+                              </span>
+                            </>
+                          )}
                         </p>
                         <div className="flex items-center gap-2 font-mono text-[11px] text-faint">
-                          <span>{t(locale, "distance")}: {r.distance_meters != null ? `${Math.round(r.distance_meters)}m` : "—"}</span>
-                          <span>·</span>
-                          <span>{t(locale, "accuracy")}: {r.accuracy_meters != null ? `±${Math.round(r.accuracy_meters)}m` : "—"}</span>
+                          {r.request_kind === "missed_punch" ? (
+                            <span>{t(locale, "noGpsRecorded")}</span>
+                          ) : (
+                            <>
+                              <span>{t(locale, "distance")}: {r.distance_meters != null ? `${Math.round(r.distance_meters)}m` : "—"}</span>
+                              <span>·</span>
+                              <span>{t(locale, "accuracy")}: {r.accuracy_meters != null ? `±${Math.round(r.accuracy_meters)}m` : "—"}</span>
+                            </>
+                          )}
                         </div>
                         <div className="rounded-lg bg-elevated/70 p-2.5 text-xs text-fg border border-line/60">
                           <span className="text-muted block text-[10px] uppercase font-bold tracking-wider mb-0.5">
@@ -1186,6 +1211,9 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
                           </span>
                           <span className="italic">"{r.reason}"</span>
                         </div>
+                        {r.request_kind === "missed_punch" && cairoDate(new Date(r.attempted_at)) < addCairoDays(cairoDate(), -6) ? (
+                          <p className="text-xs text-warn">{t(locale, "hrEscalationRequired")}</p>
+                        ) : null}
                       </div>
 
                       {viewOnly ? null : (
@@ -1469,11 +1497,21 @@ function Queue({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted">{t(locale, "actualTime")}</span>
+                <span className="text-muted">
+                  {reviewModalRequest.request_kind === "missed_punch" ? t(locale, "requestedTime") : t(locale, "actualTime")}
+                </span>
                 <span className="font-mono text-fg">
-                  {new Date(reviewModalRequest.attempted_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US")}
+                  {new Date(reviewModalRequest.attempted_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US", { timeZone: "Africa/Cairo" })}
                 </span>
               </div>
+              {reviewModalRequest.request_kind === "missed_punch" && reviewModalRequest.created_at ? (
+                <div className="flex justify-between">
+                  <span className="text-muted">{t(locale, "recordedTime")}</span>
+                  <span className="font-mono text-fg">
+                    {new Date(reviewModalRequest.created_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US", { timeZone: "Africa/Cairo" })}
+                  </span>
+                </div>
+              ) : null}
               <div className="flex justify-between">
                 <span className="text-muted">{t(locale, "reasonForRequest")}</span>
                 <span className="text-fg italic truncate max-w-[200px]">"{reviewModalRequest.reason}"</span>

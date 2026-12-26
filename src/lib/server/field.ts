@@ -25,6 +25,7 @@ import {
   type DbClient,
   type SubmitAttendanceRequestData,
 } from "./attendance-request";
+import { executeSubmitMissedPunch } from "./missed-punch";
 
 export {
   ensureSql,
@@ -121,9 +122,11 @@ async function loadHome(userId: string) {
       join sites s on s.id = r.site_id
       where r.tenant_id = ${me.tenant_id} and r.user_id = ${userId}
         and r.status = 'pending'
-        and r.request_kind = 'review_request'
-        and (r.attempted_at at time zone 'Africa/Cairo')::date = ${today}::date
-      order by r.attempted_at desc limit 5`,
+        and (
+          (r.request_kind = 'review_request' and (r.attempted_at at time zone 'Africa/Cairo')::date = ${today}::date)
+          or r.request_kind = 'missed_punch'
+        )
+      order by r.attempted_at desc limit 8`,
     sql<{ type: string; actual_time: string }>`
       select r.type, r.attempted_at::text as actual_time
       from attendance_requests r
@@ -255,13 +258,25 @@ export const syncAttendance = createServerFn({ method: "POST" })
           ? { clientEventId, outcome: "rejected", code: "REVIEW_REJECTED" }
           : { clientEventId, outcome: "accepted", code: review.status };
       }
+      if (data.kind === "missed_punch") {
+        const sql = await getSql();
+        await requireSite(sql, context.tenantId, data.payload.siteId);
+        const missed = await executeSubmitMissedPunch(sql, context.userId, data.payload);
+        return missed.status === "rejected"
+          ? { clientEventId, outcome: "rejected", code: "REVIEW_REJECTED" }
+          : { clientEventId, outcome: "accepted", code: missed.status };
+      }
       if (data.kind !== "punch") throw new FieldError("BAD_REQUEST", "Unknown action");
       const result = await recordPunch(context.userId, data.payload);
       return { clientEventId, outcome: "accepted", flag: result.flag_reason };
     } catch (err) {
+      const coded = err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+        ? (err as { code: string }).code
+        : null;
       const code = err instanceof FieldError ? err.code :
-        err instanceof Error && err.message.startsWith("EVENT_ID_CONFLICT") ? "EVENT_ID_CONFLICT" :
-        err instanceof Error && err.message === "SITE_NOT_FOUND" ? "SITE_NOT_FOUND" : null;
+        coded ??
+        (err instanceof Error && err.message.startsWith("EVENT_ID_CONFLICT") ? "EVENT_ID_CONFLICT" :
+        err instanceof Error && err.message === "SITE_NOT_FOUND" ? "SITE_NOT_FOUND" : null);
       if (!code) throw err;
       if (code === "NO_PROFILE" || code === "ACCOUNT_PENDING") {
         return { clientEventId, outcome: "retry", code: "SESSION" };

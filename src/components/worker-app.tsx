@@ -32,6 +32,7 @@ import { GPS_CONFIG } from "@/lib/gps-acquisition";
 import { useGpsAcquisition } from "@/lib/use-gps-acquisition";
 import { planPunch } from "@/lib/punch-plan";
 import { AttendanceCard } from "./worker/attendance-card";
+import { MissedPunchSheet } from "./worker/missed-punch-sheet";
 import { AttendanceRecoveryBanner, attendanceErrorCopy } from "./worker/attendance-recovery-banner";
 import { TodaySecondarySections } from "./worker/today-secondary-sections";
 import { WorkerGreeting } from "./worker/worker-header";
@@ -341,7 +342,7 @@ export function WorkerApp({
             />
           </details>
         </div>
-        {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><WorkerBoards locale={locale}/><WorkerContractDesk locale={locale}/><WorkerKnowledge locale={locale}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale}/></details></>}
+        {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><WorkerBoards locale={locale}/><WorkerContractDesk locale={locale}/><WorkerKnowledge locale={locale}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale} home={home} queue={queue}/></details></>}
       </main>
       <WorkerNav tab={tab} locale={locale} embedded={embedded} onSelect={navigateTo} />
     </div>
@@ -385,6 +386,7 @@ function HomeTab({
   // Picker, review, and cross-site checkout confirmation modals
   const [sitePickerOpen, setSitePickerOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [missedPunchOpen, setMissedPunchOpen] = useState(false);
   const [reviewReason, setReviewReason] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
   const [crossSiteConfirmAction, setCrossSiteConfirmAction] = useState<"punch" | "pending_review" | null>(null);
@@ -649,6 +651,7 @@ function HomeTab({
           if (site) onLockAttendanceSite(site.id);
           setReviewOpen(true);
         }}
+        onRequestMissedPunch={() => setMissedPunchOpen(true)}
       />
 
       {/* Pending Attendance Review Requests Banner */}
@@ -661,17 +664,35 @@ function HomeTab({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-warn">
-                  {t(locale, "attendanceRequests")} · {req.type === "check_in" ? t(locale, "checkIn") : t(locale, "checkOut")}
+                  {req.request_kind === "missed_punch" ? t(locale, "missedPunchKind") : t(locale, "attendanceRequests")} · {req.type === "check_in" ? t(locale, "checkIn") : t(locale, "checkOut")}
                 </span>
                 <span className="wk-num rounded-full bg-surface/70 px-2 py-0.5 text-[10px] font-medium text-warn">
                   {t(locale, "pendingReview")}
                 </span>
               </div>
               <div className="mt-1 text-muted">
-                <span>{req.site_name}</span> ·{" "}
-                <span dir="ltr" className="wk-num">
-                  {new Date(req.attempted_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                </span>
+                <span>{req.site_name}</span>
+                {req.request_kind === "missed_punch" ? (
+                  <>
+                    {" · "}
+                    {t(locale, "requestedTime")}:{" "}
+                    <span dir="ltr" className="wk-num">
+                      {new Date(req.attempted_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-GB", { timeZone: "Africa/Cairo" })}
+                    </span>
+                    {" · "}
+                    {t(locale, "recordedTime")}:{" "}
+                    <span dir="ltr" className="wk-num">
+                      {new Date(req.created_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-GB", { timeZone: "Africa/Cairo" })}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {" · "}
+                    <span dir="ltr" className="wk-num">
+                      {new Date(req.attempted_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </>
+                )}
               </div>
               <p className="mt-1 rounded bg-surface/60 p-1.5 text-muted italic">"{req.reason}"</p>
             </div>
@@ -884,22 +905,74 @@ function HomeTab({
           </div>
         </div>
       </Sheet>
+      <MissedPunchSheet
+        open={missedPunchOpen}
+        onOpenChange={setMissedPunchOpen}
+        locale={locale}
+        home={home}
+        queue={queue}
+        defaultSiteId={site?.id ?? recordedShiftSite?.id ?? null}
+        defaultType={home.isCheckedIn ? "check_out" : "check_in"}
+      />
     </div>
   );
 }
 
-function HistoryTab({ locale }: { locale: Locale }) {
+function HistoryTab({
+  locale,
+  home,
+  queue,
+}: {
+  locale: Locale;
+  home: HomeData;
+  queue: AttendanceQueue;
+}) {
+  const [missedPunchOpen, setMissedPunchOpen] = useState(false);
   const [page, setPage] = useState(0);
   const q = useQuery({
     queryKey: ["htn-history", page],
     queryFn: () => loadHistory({ data: { page } }),
   });
-  if (q.isLoading) return <Skeleton className="h-48" />;
-  if (!q.data) return <Empty>{t(locale, "loadError")}</Empty>;
+  const missedPunchControls = (
+    <>
+      <button
+        type="button"
+        onClick={() => setMissedPunchOpen(true)}
+        className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-line bg-elevated px-3 text-sm font-semibold text-fg"
+      >
+        {t(locale, "forgotPunch")}
+      </button>
+      <MissedPunchSheet
+        open={missedPunchOpen}
+        onOpenChange={setMissedPunchOpen}
+        locale={locale}
+        home={home}
+        queue={queue}
+        defaultType={home.isCheckedIn ? "check_out" : "check_in"}
+      />
+    </>
+  );
+  if (q.isLoading) {
+    return (
+      <div className="grid gap-4">
+        {missedPunchControls}
+        <Skeleton className="h-48" />
+      </div>
+    );
+  }
+  if (!q.data) {
+    return (
+      <div className="grid gap-4">
+        {missedPunchControls}
+        <Empty>{t(locale, "loadError")}</Empty>
+      </div>
+    );
+  }
   const { monthly, hours, rows, total, pageSize } = q.data;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return (
     <div className="grid gap-4">
+      {missedPunchControls}
       <div className="grid grid-cols-2 gap-3">
         <div className="rounded-lg border border-line bg-surface px-3 py-3">
           <p className="text-xs uppercase tracking-widest text-muted">{t(locale, "daysPresent")}</p>

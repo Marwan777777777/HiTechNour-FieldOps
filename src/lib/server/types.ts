@@ -89,7 +89,7 @@ export type AttendanceRequestRow = {
   reason: string;
   device_id: string;
   status: "pending" | "approved" | "rejected";
-  request_kind?: "rejected_punch" | "review_request";
+  request_kind?: "rejected_punch" | "review_request" | "missed_punch";
   reviewed_by?: string | null;
   reviewed_at?: string | null;
   admin_notes?: string | null;

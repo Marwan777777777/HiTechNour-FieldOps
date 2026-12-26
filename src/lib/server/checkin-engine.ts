@@ -86,8 +86,8 @@ async function autoCloseStale(tx: Tx, userId: string) {
     id: number;
     type: string;
     site_id: number;
-    lat: number;
-    lng: number;
+    lat: number | null;
+    lng: number | null;
     actual_time: string;
     device_id: string;
   }>`
@@ -321,8 +321,8 @@ export async function processCheckin(
     const prev = await tx<{
       type: string;
       site_id: number;
-      lat: number;
-      lng: number;
+      lat: number | null;
+      lng: number | null;
       actual_time: string;
       accuracy_meters: number | null;
     }>`
@@ -349,7 +349,7 @@ export async function processCheckin(
       throw new FieldError("RATE_LIMITED", "Too many check-in attempts. Please slow down.");
     }
 
-    const history = await tx<{ lat: number; lng: number; accuracy_meters: number | null }>`
+    const history = await tx<{ lat: number | null; lng: number | null; accuracy_meters: number | null }>`
       select lat, lng, accuracy_meters from checkins
       where user_id = ${userId} and is_reversed = false
       order by actual_time desc, id desc limit 4`;
@@ -404,7 +404,7 @@ export async function processCheckin(
       );
     }
     let impossible = false;
-    if (previous) {
+    if (previous && previous.lat != null && previous.lng != null) {
       const meters = haversineMeters(payload.lat, payload.lng, previous.lat, previous.lng);
       const hours = (Date.now() - new Date(previous.actual_time).getTime()) / 3_600_000;
       impossible = isImpossibleTravel(meters, hours);
@@ -415,7 +415,9 @@ export async function processCheckin(
       accuracy: payload.accuracy,
       mock: Boolean(payload.mock),
       speed: payload.speed,
-      previous: history.map((h) => ({ lat: h.lat, lng: h.lng, accuracy: h.accuracy_meters })),
+      previous: history
+        .filter((h): h is { lat: number; lng: number; accuracy_meters: number | null } => h.lat != null && h.lng != null)
+        .map((h) => ({ lat: h.lat, lng: h.lng, accuracy: h.accuracy_meters })),
     });
     const flag = primaryFlag({
       status,

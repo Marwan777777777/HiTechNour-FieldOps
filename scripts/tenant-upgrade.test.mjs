@@ -107,6 +107,13 @@ test("populated upgrade, interrupted migration, retry and snapshot restore", asy
   assert.equal((await sql`select count(*)::int as n from privilege_requests`)[0].n, 0);
   assert.equal((await sql`select count(*)::int as n from manual_revisions where approved = true and superseded_by is null`)[0].n, 1);
   assert.equal((await sql`select revision from manual_revisions where approved = true and superseded_by is null`)[0].revision, 2);
+  await applyThrough(35);
+  await sql`insert into attendance_requests (user_id, site_id, type, attempted_at, reason, device_id, client_event_id, request_kind, status, tenant_id)
+    values ('original', 1, 'check_in', now(), 'forgot punch', 'manual', 'upgrade-missed-1', 'missed_punch', 'pending', 1)`;
+  assert.equal((await sql`select request_kind from attendance_requests where request_kind='missed_punch'`)[0].request_kind, "missed_punch");
+  await sql`insert into checkins (user_id, site_id, type, client_event_id, device_id, lat, lng, distance_meters, status)
+    values ('original', 1, 'check_in', 'manual-null-gps', 'manual', null, null, 0, 'inside')`;
+  assert.equal((await sql`select lat, lng from checkins where client_event_id='manual-null-gps'`)[0].lat, null);
   const restored = new PGlite({ loadDataDir: snapshot });
   try {
     assert.deepEqual((await restored.query("select body from reports")).rows, [
