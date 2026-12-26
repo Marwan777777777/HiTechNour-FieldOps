@@ -1027,7 +1027,20 @@ function Queue({
     distance_meters: number | null;
   } | null>(null);
   const [adminNotes, setAdminNotes] = useState("");
-  const [reviewActionPending, setReviewActionPending] = useState(false);
+  const review = useMutation({
+    mutationFn: (data: { requestId: number; decision: "approve" | "reject"; adminNotes?: string }) =>
+      reviewAttendanceRequest({ data }),
+    onSuccess: (_, { decision }) => {
+      toast.success(t(locale, decision === "approve" ? "requestApproved" : "requestRejected"));
+      setReviewModalRequest(null);
+      refresh();
+    },
+    onError: (err) => toast.error(err.message),
+  });
+  const [search, setSearch] = useState("");
+  const time = new Intl.DateTimeFormat(locale === "ar" ? "ar-EG" : "en-GB", {
+    dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Cairo",
+  });
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["htn-queue"] });
@@ -1053,250 +1066,89 @@ function Queue({
   const showApprovals = (filter === "all" || filter === "approvals") && pendingPeople.length > 0;
   const showLeave = (filter === "all" || filter === "leave") && pendingLeave.length > 0;
 
+  const matches = reviewRequests.filter((row) =>
+    [row.full_name, row.site_name, row.phone, row.email].some((value) =>
+      value?.toLowerCase().includes(search.trim().toLowerCase())),
+  );
   const hasVisibleItems = showReviewRequests || showFlagged || showRejected || showApprovals || showLeave;
 
   return (
-    <div className="grid gap-6">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="font-display text-2xl font-semibold text-fg">{t(locale, "exceptionsTitle")}</h1>
-          <p className="font-mono text-xs text-muted">
-            {totalCount} {t(locale, "attentionNeeded").toLowerCase()}
-          </p>
-        </div>
-        {totalCount > 0 ? (
-          <StatusChip size="sm" variant="warn">
-            {totalCount} {t(locale, "urgentItems")}
-          </StatusChip>
-        ) : (
-          <StatusChip size="sm" variant="ok">
-            {t(locale, "cleanOperations")}
-          </StatusChip>
-        )}
-      </div>
-
-      {/* Segment Filter Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-line pb-3">
-        <button
-          type="button"
-          onClick={() => setFilter("all")}
-          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-            filter === "all"
-              ? "bg-primary text-primary-fg shadow-xs"
-              : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
-          }`}
-        >
-          <span>{t(locale, "allQueueItems")}</span>
-          <span className="font-mono font-bold">{totalCount}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter("review_requests")}
-          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-            filter === "review_requests"
-              ? "bg-primary text-primary-fg shadow-xs"
-              : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
-          }`}
-        >
-          <span>{t(locale, "reviewRequestsTab")}</span>
-          {reviewRequests.length > 0 ? (
-            <span className="rounded-full bg-warn/20 px-1.5 font-mono text-[10px] font-bold text-warn">
-              {reviewRequests.length}
-            </span>
-          ) : (
-            <span className="font-mono text-[10px]">0</span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter("flagged")}
-          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-            filter === "flagged"
-              ? "bg-primary text-primary-fg shadow-xs"
-              : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
-          }`}
-        >
-          <span>{t(locale, "flaggedPunchesTab")}</span>
-          {flagged.length > 0 ? (
-            <span className="rounded-full bg-warn/20 px-1.5 font-mono text-[10px] font-bold text-warn">
-              {flagged.length}
-            </span>
-          ) : (
-            <span className="font-mono text-[10px]">0</span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter("rejected_punches")}
-          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-            filter === "rejected_punches"
-              ? "bg-primary text-primary-fg shadow-xs"
-              : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
-          }`}
-        >
-          <span>{t(locale, "rejectedPunchesTab")}</span>
-          {rejectedPunches.length > 0 ? (
-            <span className="rounded-full bg-rose-500/20 px-1.5 font-mono text-[10px] font-bold text-rose-600 dark:text-rose-400">
-              {rejectedPunches.length}
-            </span>
-          ) : (
-            <span className="font-mono text-[10px]">0</span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter("approvals")}
-          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-            filter === "approvals"
-              ? "bg-primary text-primary-fg shadow-xs"
-              : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
-          }`}
-        >
-          <span>{t(locale, "pendingApprovalsTab")}</span>
-          {pendingPeople.length > 0 ? (
-            <span className="rounded-full bg-primary/20 px-1.5 font-mono text-[10px] font-bold text-primary">
-              {pendingPeople.length}
-            </span>
-          ) : (
-            <span className="font-mono text-[10px]">0</span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter("leave")}
-          className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-            filter === "leave"
-              ? "bg-primary text-primary-fg shadow-xs"
-              : "bg-surface text-muted hover:bg-elevated hover:text-fg border border-line/60"
-          }`}
-        >
-          <span>{t(locale, "pendingLeaveSection")}</span>
-          <span className="font-mono text-[10px]">{pendingLeave.length}</span>
-        </button>
+    <div className="grid gap-5">
+      <h1 className="font-display text-2xl font-semibold text-fg">{t(locale, "exceptionsTitle")}</h1>
+      <div className="flex flex-wrap gap-1.5 border-b border-line pb-3">
+        {([
+          ["all", "allQueueItems", totalCount],
+          ["review_requests", "reviewRequestsTab", reviewRequests.length],
+          ["flagged", "flaggedPunchesTab", flagged.length],
+          ["rejected_punches", "rejectedPunchesTab", rejectedPunches.length],
+          ["approvals", "pendingApprovalsTab", pendingPeople.length],
+          ["leave", "pendingLeaveSection", pendingLeave.length],
+        ] as const).map(([key, title, count]) => (
+          <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}
+            className="flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm font-medium text-muted hover:bg-elevated aria-pressed:bg-accent aria-pressed:text-accent-fg">
+            {t(locale, title)} <span className="tabular-nums font-bold">{count}</span>
+          </button>
+        ))}
       </div>
 
       {!hasVisibleItems ? (
         <Empty>{t(locale, "noFlags")}</Empty>
       ) : (
         <div className="grid gap-6">
-          {/* Review Requests Section */}
-          {showReviewRequests ? (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Kicker>{t(locale, "reviewRequestsTab")}</Kicker>
-                  <StatusChip size="sm" variant="info">
-                    {reviewRequests.length}
-                  </StatusChip>
-                </div>
+          {showReviewRequests && (
+            <section className="min-w-0">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">{t(locale, "reviewRequestsTab")}</h2>
+                <input type="search" className="h-11 rounded-lg border border-line bg-surface px-3 text-sm"
+                  value={search} onChange={(e) => setSearch(e.target.value)}
+                  placeholder={locale === "ar" ? "بحث بالاسم أو الموقع" : "Search by name or site"} />
               </div>
-              <ul className="grid gap-2.5">
-                {reviewRequests.map((r) => (
-                  <li
-                    key={r.id}
-                    className="rounded-xl border border-line bg-surface p-4 transition-colors hover:border-line/80 space-y-3"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-sm text-fg">{r.full_name}</span>
-                          <span className="font-mono text-xs text-muted">· {r.phone || r.email || ""}</span>
-                          <StatusChip size="sm" variant="info">
-                            {r.request_kind === "missed_punch" ? t(locale, "missedPunchKind") : t(locale, "reviewRequestsTab")}
-                          </StatusChip>
-                          <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] font-semibold text-muted uppercase">
-                            {r.type === "check_in" ? t(locale, "checkIn") : t(locale, "checkOut")}
-                          </span>
-                        </div>
+              <ul className="divide-y divide-line rounded-xl bg-surface px-4">
+                {matches.map((r) => {
+                  const missed = r.request_kind === "missed_punch";
+                  const escalated = missed && cairoDate(new Date(r.attempted_at)) < addCairoDays(cairoDate(), -6);
+                  return (
+                    <li key={r.id} className="grid gap-3 py-5 text-sm lg:grid-cols-[1fr_1.2fr_1.5fr_auto] lg:items-start">
+                      <div className="min-w-0 break-words">
+                        <p className="font-semibold text-fg">{r.full_name}</p>
+                        <p className="mt-1 text-muted">{r.site_name}</p>
+                        <bdi className="text-xs text-muted">{r.phone || r.email}</bdi>
+                      </div>
+                      <div className="space-y-1">
+                        <p className="font-medium">{missed ? t(locale, "missedPunchKind") : t(locale, "reviewRequestsTab")} · {t(locale, r.type === "check_in" ? "checkIn" : "checkOut")}</p>
+                        <p className="text-sm text-fg">{missed && t(locale, "requestedTime") + " · "}<bdi>{time.format(new Date(r.attempted_at))}</bdi></p>
+                        {missed && <p className="text-xs text-muted">{t(locale, "recordedTime")} · <bdi>{time.format(new Date(r.created_at))}</bdi></p>}
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <p className="break-words leading-relaxed">{r.reason}</p>
                         <p className="text-xs text-muted">
-                          <span className="font-semibold text-fg">{r.site_name}</span>
-                          {r.request_kind === "missed_punch" ? (
-                            <>
-                              {" · "}
-                              {t(locale, "requestedTime")}:{" "}
-                              <span className="font-mono">
-                                {new Date(r.attempted_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US", { timeZone: "Africa/Cairo" })}
-                              </span>
-                              {" · "}
-                              {t(locale, "recordedTime")}:{" "}
-                              <span className="font-mono">
-                                {new Date(r.created_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US", { timeZone: "Africa/Cairo" })}
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              {" · "}
-                              <span className="font-mono">
-                                {new Date(r.attempted_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-US")}
-                              </span>
-                            </>
+                          {missed ? t(locale, "noGpsRecorded") : (
+                            <>{t(locale, "distance")} · {r.distance_meters != null ? Math.round(r.distance_meters) + " m" : "—"} · {t(locale, "accuracy")} · {r.accuracy_meters != null ? "±" + Math.round(r.accuracy_meters) + " m" : "—"}</>
                           )}
                         </p>
-                        <div className="flex items-center gap-2 font-mono text-[11px] text-faint">
-                          {r.request_kind === "missed_punch" ? (
-                            <span>{t(locale, "noGpsRecorded")}</span>
-                          ) : (
-                            <>
-                              <span>{t(locale, "distance")}: {r.distance_meters != null ? `${Math.round(r.distance_meters)}m` : "—"}</span>
-                              <span>·</span>
-                              <span>{t(locale, "accuracy")}: {r.accuracy_meters != null ? `±${Math.round(r.accuracy_meters)}m` : "—"}</span>
-                            </>
-                          )}
-                        </div>
-                        <div className="rounded-lg bg-elevated/70 p-2.5 text-xs text-fg border border-line/60">
-                          <span className="text-muted block text-[10px] uppercase font-bold tracking-wider mb-0.5">
-                            {t(locale, "reasonForRequest")}:
-                          </span>
-                          <span className="italic">"{r.reason}"</span>
-                        </div>
-                        {r.request_kind === "missed_punch" && cairoDate(new Date(r.attempted_at)) < addCairoDays(cairoDate(), -6) ? (
-                          <p className="text-xs text-warn">{t(locale, "hrEscalationRequired")}</p>
-                        ) : null}
+                        {escalated && <p className="font-semibold text-warn">{t(locale, "hrEscalationRequired")}</p>}
                       </div>
-
-                      {viewOnly ? null : (
-                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-9 px-3 text-xs"
-                          onClick={async () => {
-                            try {
-                              await reviewAttendanceRequest({
-                                data: { requestId: r.id, decision: "reject" },
-                              });
-                              toast.success(t(locale, "requestRejected"));
-                              refresh();
-                            } catch (err) {
-                              toast.error(err instanceof Error ? err.message : "Failed to reject request");
-                            }
-                          }}
-                        >
-                          {t(locale, "rejectRequest")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          className="h-9 px-3 text-xs font-semibold"
-                          onClick={() => {
+                      {!viewOnly && (
+                        <div className="flex flex-wrap gap-2">
+                          <Button variant="outline" disabled={review.isPending}
+                            onClick={() => review.mutate({ requestId: r.id, decision: "reject" })}>
+                            {t(locale, "rejectRequest")}
+                          </Button>
+                          <Button disabled={escalated || review.isPending} onClick={() => {
                             setReviewModalRequest(r);
                             setAdminNotes("");
-                          }}
-                        >
-                          {t(locale, "approveRequest")}
-                        </Button>
-                      </div>
+                          }}>
+                            {t(locale, "approveRequest")}
+                          </Button>
+                        </div>
                       )}
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
+              {!matches.length && <Empty>{locale === "ar" ? "لا توجد نتائج" : "No matching requests"}</Empty>}
             </section>
-          ) : null}
+          )}
 
           {/* Rejected Punch Attempts Section */}
           {showRejected ? (
@@ -1584,7 +1436,7 @@ function Queue({
               ) : null}
               <div className="flex justify-between">
                 <span className="text-muted">{t(locale, "reasonForRequest")}</span>
-                <span className="text-fg italic truncate max-w-[200px]">"{reviewModalRequest.reason}"</span>
+                <span className="text-fg break-words max-w-[200px]">"{reviewModalRequest.reason}"</span>
               </div>
             </div>
 
@@ -1608,35 +1460,21 @@ function Queue({
                 variant="outline"
                 className="flex-1 text-xs"
                 onClick={() => setReviewModalRequest(null)}
-                disabled={reviewActionPending}
+                disabled={review.isPending}
               >
                 {t(locale, "cancel")}
               </Button>
               <Button
                 type="button"
                 className="flex-1 text-xs"
-                disabled={reviewActionPending}
-                onClick={async () => {
-                  setReviewActionPending(true);
-                  try {
-                    await reviewAttendanceRequest({
-                      data: {
-                        requestId: reviewModalRequest.id,
-                        decision: "approve",
-                        adminNotes: adminNotes.trim() || undefined,
-                      },
-                    });
-                    toast.success(t(locale, "requestApproved"));
-                    setReviewModalRequest(null);
-                    refresh();
-                  } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Failed to approve request");
-                  } finally {
-                    setReviewActionPending(false);
-                  }
-                }}
+                disabled={review.isPending}
+                onClick={() => review.mutate({
+                  requestId: reviewModalRequest.id,
+                  decision: "approve",
+                  adminNotes: adminNotes.trim() || undefined,
+                })}
               >
-                {reviewActionPending ? t(locale, "submitting") : t(locale, "approveRequest")}
+                {review.isPending ? t(locale, "submitting") : t(locale, "approveRequest")}
               </Button>
             </div>
           </div>

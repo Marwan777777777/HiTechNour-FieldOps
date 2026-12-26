@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Languages, LogOut, Moon, Sun } from "lucide-react";
+import { Languages, LogOut, Moon, Sun, Users } from "lucide-react";
 import { AlertsBell } from "@/components/alerts-bell";
 import { BrandMark } from "@/components/chrome";
 import { type Locale, t } from "@/lib/i18n";
@@ -212,10 +212,12 @@ export function WorkerGreeting({
   locale,
   fullName,
   today,
+  onOperations,
 }: {
   locale: Locale;
   fullName: string;
   today: string;
+  onOperations?: () => void;
 }) {
   const hour = cairoHour();
   const greetingKey =
@@ -224,15 +226,21 @@ export function WorkerGreeting({
   const dateLabel = formatLocalizedDate(today, locale);
 
   return (
-    <div className="mb-3 flex items-baseline justify-between gap-2">
+    <div className="mb-3 flex items-center justify-between gap-3">
       <div className="min-w-0">
-        <p className="text-xs font-medium text-muted">{dateLabel}</p>
+        <p className="text-xs font-medium text-muted"><bdi>{dateLabel}</bdi></p>
         <h1 className="truncate font-display text-xl font-bold tracking-tight text-fg">
           {t(locale, greetingKey)}
           {locale === "ar" ? "، " : ", "}
           {firstName}
         </h1>
       </div>
+      {onOperations && (
+        <button type="button" onClick={onOperations}
+          className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--wk-action-soft)] px-3 text-sm font-semibold text-accent">
+          <Users size={17} aria-hidden />{locale === "ar" ? "العمليات" : "Operations"}
+        </button>
+      )}
     </div>
   );
 }
