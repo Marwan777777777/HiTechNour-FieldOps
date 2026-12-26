@@ -217,9 +217,9 @@ test("F02-F10 platform foundation", async (t) => {
     const installNotice = await sql`select title, body from notifications where user_id = 'htn_inst' and kind = 'contract'`;
     assert.equal(installNotice.length >= 1, true);
     assert.equal(JSON.stringify(installNotice).includes("PRICE-SECRET"), false);
-    await assert.rejects(h.reviewContractCase("htn_pre", { caseId: created.id, decision: "accepted" }), /FORBIDDEN|SELF_APPROVAL/);
-    await assert.rejects(h.reviewContractCase("htn_inst", { caseId: created.id, decision: "returned" }), /ISSUES_REQUIRED/);
-    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "returned", issues: "Need power survey" });
+    await assert.rejects(h.reviewContractCase("htn_pre", { caseId: created.id, decision: "accepted", expectedRevision: 1, expectedStatus: "submitted" }), /FORBIDDEN|SELF_APPROVAL/);
+    await assert.rejects(h.reviewContractCase("htn_inst", { caseId: created.id, decision: "returned", expectedRevision: 1, expectedStatus: "submitted" }), /ISSUES_REQUIRED/);
+    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "returned", issues: "Need power survey", expectedRevision: 1, expectedStatus: "submitted" });
     const returned = await h.listContractCases("htn_pre");
     assert.equal(returned.reviews.some((r) => r.issues === "Need power survey"), true);
     await assert.rejects(h.submitContractCase("htn_pre", { caseId: created.id }), /REVISION_REQUIRED/);
@@ -227,7 +227,7 @@ test("F02-F10 platform foundation", async (t) => {
       caseId: created.id, scope: "Install controllers", prerequisites: "Power surveyed", commercialNote: "PRICE-SECRET",
     });
     await h.submitContractCase("htn_pre", { caseId: created.id });
-    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "accepted" });
+    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "accepted", expectedRevision: 2, expectedStatus: "submitted" });
     const beforeHr = await h.listStaffingRequests("htn_hr");
     assert.equal(beforeHr.count, 0);
     const hrBefore = await h.listContractCases("htn_hr");
@@ -279,7 +279,7 @@ test("F02-F10 platform foundation", async (t) => {
     const afterRevise = await h.listStaffingRequests("htn_hr");
     assert.equal(afterRevise.count, 0);
     await h.submitContractCase("htn_pre", { caseId: created.id });
-    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "accepted" });
+    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "accepted", expectedRevision: 3, expectedStatus: "submitted" });
     const second = await h.requestStaffing("htn_pre", {
       caseId: created.id, startsOn: today, endsOn: today, headcount: 3, skills: "cabling",
     });

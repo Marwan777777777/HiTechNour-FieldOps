@@ -263,7 +263,11 @@ export function ProjectDesk({ locale, viewOnly }: { locale: Locale; viewOnly: bo
 export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
   const qc = useQueryClient();
   const data = useQuery({ queryKey: ["contracts"], queryFn: () => listContractCases() });
-  const staffing = useQuery({ queryKey: ["staffing"], queryFn: () => listStaffingRequests() });
+  const staffing = useQuery({
+    queryKey: ["staffing"],
+    queryFn: () => listStaffingRequests(),
+    enabled: !!data.data?.access.staffing,
+  });
   const [title, setTitle] = useState("");
   const [scope, setScope] = useState("");
   const [prerequisites, setPrerequisites] = useState("");
@@ -321,6 +325,8 @@ export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
               const revision = data.data?.revisions.find((r) => r.case_id === c.id && r.revision === c.current_revision);
               const review = data.data?.reviews.find((r) => r.case_id === c.id && r.revision === c.current_revision)
                 ?? data.data?.reviews.filter((r) => r.case_id === c.id).at(-1);
+              const revisionAuthor = revision && "created_by" in revision ? revision.created_by : ("created_by" in c ? c.created_by : undefined);
+              const selfReview = data.data?.actorId === revisionAuthor || ("created_by" in c && c.created_by === data.data?.actorId);
               return (
                 <li key={c.id} className="grid gap-2 rounded-lg border border-line px-3 py-2">
                   <span>{c.title} · {c.status} · r{c.current_revision}</span>
@@ -333,14 +339,14 @@ export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
                       {canWrite && c.status === "draft" ? (
                         <Button className="min-h-11" variant="outline" onClick={() => submitContractCase({ data: { caseId: c.id } }).then(refresh).catch(fail)}>{t(locale, "submit")}</Button>
                       ) : null}
-                      {canReview && c.status === "submitted" && c.created_by !== data.data?.actorId ? (
+                      {canReview && c.status === "submitted" && !selfReview ? (
                         <>
-                          <Button className="min-h-11" variant="outline" onClick={() => reviewContractCase({ data: { caseId: c.id, decision: "accepted" } }).then(refresh).catch(fail)}>{t(locale, "accept")}</Button>
+                          <Button className="min-h-11" variant="outline" onClick={() => reviewContractCase({ data: { caseId: c.id, decision: "accepted", expectedRevision: c.current_revision, expectedStatus: c.status } }).then(refresh).catch(fail)}>{t(locale, "accept")}</Button>
                           <input className="h-11 min-w-40 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm" value={issues} onChange={(e) => setIssues(e.target.value)} placeholder={t(locale, "contractIssues")} />
-                          <Button className="min-h-11" variant="outline" onClick={() => reviewContractCase({ data: { caseId: c.id, decision: "returned", issues } }).then(() => { setIssues(""); refresh(); }).catch(fail)}>{t(locale, "returnReview")}</Button>
+                          <Button className="min-h-11" variant="outline" onClick={() => reviewContractCase({ data: { caseId: c.id, decision: "returned", issues, expectedRevision: c.current_revision, expectedStatus: c.status } }).then(() => { setIssues(""); refresh(); }).catch(fail)}>{t(locale, "returnReview")}</Button>
                         </>
                       ) : null}
-                      {canReview && c.status === "submitted" && c.created_by === data.data?.actorId ? (
+                      {canReview && c.status === "submitted" && selfReview ? (
                         <p className="text-muted">{t(locale, "needsOtherReviewer")}</p>
                       ) : null}
                       {canWrite && c.status !== "submitted" ? (
@@ -356,7 +362,7 @@ export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
                           <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={headcount} onChange={(e) => setHeadcount(e.target.value)} placeholder={t(locale, "staffingHeadcount")} />
                           <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={skills} onChange={(e) => setSkills(e.target.value)} placeholder={t(locale, "staffingSkills")} />
                           <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={accessRequirements} onChange={(e) => setAccessRequirements(e.target.value)} placeholder={t(locale, "staffingAccess")} />
-                          <Button className="min-h-11" onClick={() => requestStaffing({ data: { caseId: c.id, startsOn, endsOn, headcount: Number(headcount), skills, siteId: c.site_id, accessRequirements } }).then(refresh).catch(fail)}>{t(locale, "requestStaffing")}</Button>
+                          <Button className="min-h-11" onClick={() => requestStaffing({ data: { caseId: c.id, startsOn, endsOn, headcount: Number(headcount), skills, siteId: "site_id" in c && typeof c.site_id === "number" ? c.site_id : null, accessRequirements } }).then(refresh).catch(fail)}>{t(locale, "requestStaffing")}</Button>
                         </span>
                       ) : null}
                     </span>
@@ -376,6 +382,7 @@ export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
           URL.revokeObjectURL(url);
         }).catch(fail)}>{t(locale, "exportContracts")}</Button>
       </Panel>
+      {access?.staffing ? (
       <Panel>
         <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "staffingRequests")}</h2>
         <p className="mb-2 text-sm text-muted">{t(locale, "requestedStaffing")}</p>
@@ -383,6 +390,7 @@ export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
           <ul className="grid gap-1 text-sm">{(staffing.data?.rows ?? []).map((r) => <li key={r.id}>{r.title} · {r.starts_on}–{r.ends_on} · {r.headcount} · {r.skills} · {r.site_name || r.site_id || "—"} · {r.access_requirements} · {t(locale, "notConfirmedAssignment")}</li>)}</ul>
         )}
       </Panel>
+      ) : null}
     </div>
   );
 }

@@ -1,11 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, withTransaction, type Sql } from "@/lib/db";
-import { cairoDate } from "@/lib/geo";
 import { denySelfApproval } from "./access";
 import { requireActor } from "./tenant";
 import { canSeeAll } from "./types";
-import { hasGrant } from "./grants";
+import { activeGrantHolders, hasGrant } from "./grants";
 import { requireModule, writeAudit } from "./platform";
 import { notifyAndPush } from "./notify";
 
@@ -32,6 +31,13 @@ type CaseRow = {
   created_by: string;
 };
 
+type StatusCase = {
+  id: number;
+  title: string;
+  status: string;
+  current_revision: number;
+};
+
 type RevisionRow = {
   case_id: number;
   revision: number;
@@ -39,6 +45,7 @@ type RevisionRow = {
   prerequisites: string;
   open_questions: string;
   commercial_note: string;
+  created_by: string;
 };
 
 type ReviewRow = {
@@ -61,6 +68,8 @@ type StaffingRow = {
   access_requirements: string;
   status: string;
 };
+
+const STATUS_ONLY_CASE_KEYS = ["id", "title", "status", "current_revision"] as const;
 
 async function actorOf(userId: string) {
   const sql = await getSql();
@@ -99,7 +108,7 @@ async function contractAccessOf(
     installation,
     status,
     hr,
-    staffing: allowed,
+    staffing: presales || installation || hr || canSeeAll(role),
     allowed,
     canWrite: presales,
     canReview: installation,
@@ -118,13 +127,27 @@ function hrOnly(access: Access, role: string) {
   return access.hr && !access.commercial && !access.installation && !access.status && !canSeeAll(role);
 }
 
-async function grantHolders(sql: Sql, tenantId: number, kind: "contract_installation" | "hr_staffing_read") {
-  const today = cairoDate();
-  const rows = await sql<{ user_id: string }>`
-    select distinct user_id from scoped_grants
-    where tenant_id = ${tenantId} and grant_kind = ${kind} and revoked_at is null
-      and starts_on <= ${today}::date and (ends_on is null or ends_on >= ${today}::date)`;
-  return rows.map((r) => r.user_id);
+function statusOnly(access: Access, role: string) {
+  return access.status && !access.commercial && !access.installation && !access.hr && !canSeeAll(role);
+}
+
+function statusHrCombined(access: Access, role: string) {
+  return access.status && access.hr && !access.commercial && !access.installation && !canSeeAll(role);
+}
+
+function allowlistedStatusCase(row: CaseRow): StatusCase {
+  const projected = {
+    id: row.id,
+    title: row.title,
+    status: row.status,
+    current_revision: row.current_revision,
+  };
+  for (const key of Object.keys(projected)) {
+    if (!STATUS_ONLY_CASE_KEYS.includes(key as (typeof STATUS_ONLY_CASE_KEYS)[number])) {
+      throw new Error("FORBIDDEN");
+    }
+  }
+  return projected;
 }
 
 async function requireSite(sql: Sql, tenantId: number, siteId: number | null | undefined) {
@@ -137,6 +160,8 @@ async function requireSite(sql: Sql, tenantId: number, siteId: number | null | u
 async function loadContractDesk(sql: Sql, tenantId: number, userId: string, role: string) {
   const access = await requireContractAccess(sql, tenantId, userId, role);
   const limitedHr = hrOnly(access, role);
+  const limitedStatus = statusOnly(access, role);
+  const combinedStatusHr = statusHrCombined(access, role);
   const cases = await sql<CaseRow>`select id, title, status, current_revision, site_id, project_id, created_by
     from contract_cases where tenant_id = ${tenantId} order by id desc`;
   const visible = limitedHr
@@ -145,19 +170,22 @@ async function loadContractDesk(sql: Sql, tenantId: number, userId: string, role
       ? cases.filter((c) => c.status !== "draft")
       : cases;
   const visibleIds = new Set(visible.map((c) => c.id));
-  const staffing = (await sql<StaffingRow>`select id, case_id, revision, starts_on::text as starts_on, ends_on::text as ends_on,
+  const projectedCases = limitedStatus || combinedStatusHr ? visible.map(allowlistedStatusCase) : visible;
+  const staffing = limitedStatus
+    ? []
+    : (await sql<StaffingRow>`select id, case_id, revision, starts_on::text as starts_on, ends_on::text as ends_on,
       headcount, skills, site_id, access_requirements, status
     from staffing_requests where tenant_id = ${tenantId} and status = 'requested'`)
     .filter((row) => visibleIds.has(row.case_id));
-  const revisions = (access.commercial
-    ? await sql<RevisionRow>`select case_id, revision, scope, prerequisites, open_questions, commercial_note
-        from contract_revisions where tenant_id = ${tenantId}`
-    : limitedHr
-      ? []
-      : await sql<RevisionRow>`select case_id, revision, scope, prerequisites, open_questions, '' as commercial_note
+  const revisions = limitedStatus || combinedStatusHr || limitedHr
+    ? []
+    : (access.commercial
+      ? await sql<RevisionRow>`select case_id, revision, scope, prerequisites, open_questions, commercial_note, created_by
           from contract_revisions where tenant_id = ${tenantId}`
-  ).filter((row) => visibleIds.has(row.case_id));
-  const reviews = limitedHr
+      : await sql<RevisionRow>`select case_id, revision, scope, prerequisites, open_questions, '' as commercial_note, created_by
+          from contract_revisions where tenant_id = ${tenantId}`
+    ).filter((row) => visibleIds.has(row.case_id));
+  const reviews = limitedHr || limitedStatus || combinedStatusHr
     ? []
     : (await sql<ReviewRow>`select case_id, revision, reviewer_id, decision, issues
         from contract_reviews where tenant_id = ${tenantId} order by id`).filter((row) => visibleIds.has(row.case_id));
@@ -165,7 +193,16 @@ async function loadContractDesk(sql: Sql, tenantId: number, userId: string, role
     ? await sql<{ id: number; name: string }>`
         select id, name from sites where tenant_id = ${tenantId} and active = true order by name`
     : [];
-  return { cases: visible, staffing, revisions, reviews, sites, access, actorId: userId, count: visible.length };
+  return {
+    cases: projectedCases,
+    staffing,
+    revisions,
+    reviews,
+    sites,
+    access,
+    actorId: userId,
+    count: projectedCases.length,
+  };
 }
 
 async function loadStaffingRows(sql: Sql, tenantId: number) {
@@ -263,14 +300,20 @@ export const submitContractCase = createServerFn({ method: "POST" })
       await tx`update contract_cases set status = 'submitted'
         where tenant_id = ${actor.tenantId} and id = ${row.id}`;
       await writeAudit(tx, actor.tenantId, actor.userId, "contract_submit", "contract_case", String(row.id), "allowed", "");
-      const recipients = (await grantHolders(tx, actor.tenantId, "contract_installation")).filter((id) => id !== actor.userId);
+      const recipients = (await activeGrantHolders(tx, actor.tenantId, "contract_installation")).filter((id) => id !== actor.userId);
       await notifyAndPush(tx, actor.tenantId, recipients, "Technical review requested", row.title, "contract");
       return { ok: true };
     });
   });
 
 export const reviewContractCase = createServerFn({ method: "POST" })
-  .validator((d: { caseId: number; decision: "accepted" | "returned"; issues?: string }) => d)
+  .validator((d: {
+    caseId: number;
+    decision: "accepted" | "returned";
+    issues?: string;
+    expectedRevision: number;
+    expectedStatus: string;
+  }) => d)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     const { sql, actor } = await actorOf(context.userId);
@@ -278,6 +321,8 @@ export const reviewContractCase = createServerFn({ method: "POST" })
     if (actor.role !== "admin" && !(await hasGrant(sql, actor.tenantId, actor.userId, "contract_installation"))) {
       throw new Error("FORBIDDEN");
     }
+    if (!Number.isInteger(data.expectedRevision) || data.expectedRevision < 1) throw new Error("STALE_REVIEW");
+    if (data.expectedStatus !== "submitted") throw new Error("STALE_REVIEW");
     const issues = data.issues?.trim() || "";
     if (data.decision === "returned" && !issues) throw new Error("ISSUES_REQUIRED");
     return withTransaction(async (tx) => {
@@ -285,11 +330,26 @@ export const reviewContractCase = createServerFn({ method: "POST" })
         select id, title, status, current_revision, created_by from contract_cases
         where tenant_id = ${actor.tenantId} and id = ${data.caseId} for update`;
       if (!row) throw new Error("NOT_FOUND");
-      denySelfApproval(actor.userId, row.created_by);
-      if (row.status !== "submitted") throw new Error("INVALID_TRANSITION");
-      const [existing] = await tx<{ id: number }>`
-        select id from contract_reviews
+      const [revision] = await tx<{ created_by: string }>`
+        select created_by from contract_revisions
         where tenant_id = ${actor.tenantId} and case_id = ${row.id} and revision = ${row.current_revision}`;
+      if (!revision) throw new Error("NOT_FOUND");
+      denySelfApproval(actor.userId, revision.created_by);
+      denySelfApproval(actor.userId, row.created_by);
+      const [existing] = await tx<{ id: number; decision: string; issues: string }>`
+        select id, decision, issues from contract_reviews
+        where tenant_id = ${actor.tenantId} and case_id = ${row.id} and revision = ${data.expectedRevision}`;
+      const identicalRetry =
+        existing &&
+        row.current_revision === data.expectedRevision &&
+        existing.decision === data.decision &&
+        (data.decision === "accepted" ? row.status === "accepted" || row.status === "staffing_requested" : row.status === "returned") &&
+        (data.decision === "accepted" || existing.issues === issues);
+      if (identicalRetry) return { ok: true, reused: true };
+      if (row.current_revision !== data.expectedRevision || row.status !== data.expectedStatus) {
+        throw new Error("STALE_REVIEW");
+      }
+      if (row.status !== "submitted") throw new Error("INVALID_TRANSITION");
       if (existing) throw new Error("ALREADY_REVIEWED");
       await tx`insert into contract_reviews (tenant_id, case_id, revision, reviewer_id, decision, issues)
         values (${actor.tenantId}, ${row.id}, ${row.current_revision}, ${actor.userId}, ${data.decision}, ${issues})`;
@@ -304,7 +364,7 @@ export const reviewContractCase = createServerFn({ method: "POST" })
         data.decision === "accepted" ? row.title : `${row.title}: ${issues}`.slice(0, 240),
         "contract",
       );
-      return { ok: true };
+      return { ok: true, reused: false };
     });
   });
 
@@ -380,7 +440,7 @@ export const requestStaffing = createServerFn({ method: "POST" })
       await tx`update contract_cases set status = 'staffing_requested'
         where tenant_id = ${actor.tenantId} and id = ${row.id}`;
       await writeAudit(tx, actor.tenantId, actor.userId, "staffing_request", "contract_case", String(row.id), "allowed", "");
-      const recipients = (await grantHolders(tx, actor.tenantId, "hr_staffing_read")).filter((id) => id !== actor.userId);
+      const recipients = (await activeGrantHolders(tx, actor.tenantId, "hr_staffing_read")).filter((id) => id !== actor.userId);
       await notifyAndPush(
         tx,
         actor.tenantId,
@@ -427,7 +487,32 @@ export const exportContracts = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     const { sql, actor } = await actorOf(context.userId);
     const listed = await loadContractDesk(sql, actor.tenantId, actor.userId, actor.role);
+    const limitedStatus = statusOnly(listed.access, actor.role) || statusHrCombined(listed.access, actor.role);
     const staffing = listed.access.staffing ? await loadStaffingRows(sql, actor.tenantId) : [];
+    if (limitedStatus || statusOnly(listed.access, actor.role)) {
+      return {
+        count: listed.count,
+        cases: listed.cases.map((c) => allowlistedStatusCase(c as CaseRow)),
+        revisions: [],
+        reviews: [],
+        staffing: listed.access.hr
+          ? staffing.map((r) => ({
+              id: r.id,
+              case_id: r.case_id,
+              title: r.title,
+              starts_on: r.starts_on,
+              ends_on: r.ends_on,
+              headcount: r.headcount,
+              skills: r.skills,
+              site_id: r.site_id,
+              site_name: r.site_name,
+              access_requirements: r.access_requirements,
+              status: r.status,
+              assignment: "requested" as const,
+            }))
+          : [],
+      };
+    }
     return {
       count: listed.count,
       cases: listed.cases.map((c) => ({
@@ -435,7 +520,7 @@ export const exportContracts = createServerFn({ method: "GET" })
         title: c.title,
         status: c.status,
         revision: c.current_revision,
-        site_id: c.site_id,
+        site_id: "site_id" in c && typeof c.site_id === "number" ? c.site_id : null,
       })),
       revisions: listed.revisions.map((r) => ({
         case_id: r.case_id,
