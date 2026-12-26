@@ -36,7 +36,7 @@ import { AttendanceRecoveryBanner, attendanceErrorCopy } from "./worker/attendan
 import { TodaySecondarySections } from "./worker/today-secondary-sections";
 import { WorkerGreeting } from "./worker/worker-header";
 import { WorkerNav, type WorkerTab } from "./worker/worker-nav";
-import { WorkerBoards, WorkerKnowledge } from "./platform-desk";
+import { WorkerBoards, WorkerContractDesk, WorkerKnowledge } from "./platform-desk";
 import "./worker/worker-shell.css";
 import { Sheet } from "@/components/ui/sheet";
 import {
@@ -341,7 +341,7 @@ export function WorkerApp({
             />
           </details>
         </div>
-        {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><WorkerBoards locale={locale}/><WorkerKnowledge locale={locale}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale}/></details></>}
+        {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><WorkerBoards locale={locale}/><WorkerContractDesk locale={locale}/><WorkerKnowledge locale={locale}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale}/></details></>}
       </main>
       <WorkerNav tab={tab} locale={locale} embedded={embedded} onSelect={navigateTo} />
     </div>

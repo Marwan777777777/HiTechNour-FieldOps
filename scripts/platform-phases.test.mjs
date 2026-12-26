@@ -203,21 +203,43 @@ test("F02-F10 platform foundation", async (t) => {
     await h.createGrant("htn_admin", { userId: "htn_pre", grantKind: "contract_presales" });
     await h.createGrant("htn_admin", { userId: "htn_inst", grantKind: "contract_installation" });
     await h.createGrant("htn_admin", { userId: "htn_hr", grantKind: "hr_staffing_read" });
+    await h.createGrant("htn_admin", { userId: "htn_mgr", grantKind: "contract_status_read" });
     const created = await h.createContractCase("htn_pre", {
       title: "Synthetic contract",
       siteId: 1,
       scope: "Install controllers",
+      prerequisites: "Power available",
+      openQuestions: "Rack space",
       commercialNote: "PRICE-SECRET",
     });
+    await assert.rejects(h.submitContractCase("htn_hr", { caseId: created.id }), /FORBIDDEN/);
     await h.submitContractCase("htn_pre", { caseId: created.id });
+    const installNotice = await sql`select title, body from notifications where user_id = 'htn_inst' and kind = 'contract'`;
+    assert.equal(installNotice.length >= 1, true);
+    assert.equal(JSON.stringify(installNotice).includes("PRICE-SECRET"), false);
     await assert.rejects(h.reviewContractCase("htn_pre", { caseId: created.id, decision: "accepted" }), /FORBIDDEN|SELF_APPROVAL/);
+    await assert.rejects(h.reviewContractCase("htn_inst", { caseId: created.id, decision: "returned" }), /ISSUES_REQUIRED/);
+    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "returned", issues: "Need power survey" });
+    const returned = await h.listContractCases("htn_pre");
+    assert.equal(returned.reviews.some((r) => r.issues === "Need power survey"), true);
+    await assert.rejects(h.submitContractCase("htn_pre", { caseId: created.id }), /REVISION_REQUIRED/);
+    await h.reviseContractCase("htn_pre", {
+      caseId: created.id, scope: "Install controllers", prerequisites: "Power surveyed", commercialNote: "PRICE-SECRET",
+    });
+    await h.submitContractCase("htn_pre", { caseId: created.id });
     await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "accepted" });
     const beforeHr = await h.listStaffingRequests("htn_hr");
     assert.equal(beforeHr.count, 0);
+    const hrBefore = await h.listContractCases("htn_hr");
+    assert.equal(hrBefore.count, 0);
     const before = await h.listStaffingRequests("htn_admin");
     assert.equal(before.count, 0);
-    const first = await h.requestStaffing("htn_admin", {
+    await assert.rejects(h.requestStaffing("htn_hr", {
       caseId: created.id, startsOn: today, endsOn: today, headcount: 2, skills: "cabling",
+    }), /FORBIDDEN/);
+    const first = await h.requestStaffing("htn_pre", {
+      caseId: created.id, startsOn: today, endsOn: today, headcount: 2, skills: "cabling",
+      accessRequirements: "Site induction",
     });
     const retry = await h.requestStaffing("htn_admin", {
       caseId: created.id, startsOn: today, endsOn: today, headcount: 2, skills: "cabling",
@@ -226,10 +248,44 @@ test("F02-F10 platform foundation", async (t) => {
     assert.equal(retry.id, first.id);
     const hr = await h.listStaffingRequests("htn_hr");
     assert.equal(hr.count, 1);
+    assert.equal(hr.rows[0].status, "requested");
     assert.equal(JSON.stringify(hr).includes("PRICE-SECRET"), false);
     const hrCases = await h.listContractCases("htn_hr");
+    assert.equal(hrCases.count, 1);
+    assert.equal(hrCases.revisions.length, 0);
     assert.equal(JSON.stringify(hrCases).includes("PRICE-SECRET"), false);
+    const hrExport = await h.exportContracts("htn_hr");
+    assert.equal(JSON.stringify(hrExport).includes("PRICE-SECRET"), false);
+    const hrSearch = await h.searchContracts("htn_hr", { q: "PRICE-SECRET" });
+    assert.equal(hrSearch.count, 0);
+    const hrNotice = await sql`select title, body from notifications where user_id = 'htn_hr' and kind = 'contract'`;
+    assert.equal(hrNotice.length >= 1, true);
+    assert.equal(JSON.stringify(hrNotice).includes("PRICE-SECRET"), false);
+    const status = await h.listContractCases("htn_mgr");
+    assert.equal(status.count, 1);
+    assert.equal(JSON.stringify(status).includes("PRICE-SECRET"), false);
+    const ceo = await h.listContractCases("htn_ceo");
+    assert.equal(ceo.revisions.some((r) => r.commercial_note === "PRICE-SECRET"), true);
+    const adminSearch = await h.searchContracts("htn_admin", { q: "PRICE-SECRET" });
+    assert.equal(adminSearch.count >= 1, true);
     await assert.rejects(h.listStaffingRequests("htn_other"), /FORBIDDEN/);
+    await assert.rejects(h.listContractCases("htn_other"), /FORBIDDEN/);
+    await h.reviseContractCase("htn_pre", {
+      caseId: created.id, scope: "Install controllers and readers", commercialNote: "PRICE-SECRET",
+    });
+    const reopened = await h.listContractCases("htn_pre");
+    assert.equal(reopened.cases[0].status, "draft");
+    assert.equal(reopened.cases[0].current_revision, 3);
+    const afterRevise = await h.listStaffingRequests("htn_hr");
+    assert.equal(afterRevise.count, 0);
+    await h.submitContractCase("htn_pre", { caseId: created.id });
+    await h.reviewContractCase("htn_inst", { caseId: created.id, decision: "accepted" });
+    const second = await h.requestStaffing("htn_pre", {
+      caseId: created.id, startsOn: today, endsOn: today, headcount: 3, skills: "cabling",
+    });
+    assert.equal(second.reused, false);
+    const foreign = await h.listContractCases("acme_admin");
+    assert.equal(foreign.cases.some((c) => c.id === created.id), false);
   });
 
   await t.test("F10 exact search hides restricted and superseded manuals", async () => {

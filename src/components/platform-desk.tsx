@@ -27,11 +27,15 @@ import {
   listProjects,
 } from "@/lib/server/projects";
 import {
+  contractAccess,
   createContractCase,
+  exportContracts,
   listContractCases,
   listStaffingRequests,
   requestStaffing,
   reviewContractCase,
+  reviseContractCase,
+  searchContracts,
   submitContractCase,
 } from "@/lib/server/contracts";
 import {
@@ -261,42 +265,132 @@ export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
   const data = useQuery({ queryKey: ["contracts"], queryFn: () => listContractCases() });
   const staffing = useQuery({ queryKey: ["staffing"], queryFn: () => listStaffingRequests() });
   const [title, setTitle] = useState("");
+  const [scope, setScope] = useState("");
+  const [prerequisites, setPrerequisites] = useState("");
+  const [openQuestions, setOpenQuestions] = useState("");
+  const [commercialNote, setCommercialNote] = useState("");
+  const [siteId, setSiteId] = useState("");
+  const [issues, setIssues] = useState("");
+  const [reviseScope, setReviseScope] = useState("");
+  const [startsOn, setStartsOn] = useState(cairoDate());
+  const [endsOn, setEndsOn] = useState(cairoDate());
+  const [headcount, setHeadcount] = useState("1");
+  const [skills, setSkills] = useState("");
+  const [accessRequirements, setAccessRequirements] = useState("");
+  const [q, setQ] = useState("");
+  const search = useQuery({
+    queryKey: ["contract-search", q],
+    queryFn: () => searchContracts({ data: { q } }),
+    enabled: q.trim().length > 0,
+  });
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["contracts"] });
     qc.invalidateQueries({ queryKey: ["staffing"] });
+    qc.invalidateQueries({ queryKey: ["contract-search"] });
   };
+  const access = data.data?.access;
+  const canWrite = !viewOnly && !!access?.canWrite;
+  const canReview = !viewOnly && !!access?.canReview;
+  const canRequestStaffing = !viewOnly && !!access?.canRequestStaffing;
+  const hrOnly = !!access?.hr && !access.commercial && !access.installation && !access.status;
+  if (!data.data) return <p className="text-sm text-muted">{t(locale, "loading")}</p>;
   return (
     <div className="grid gap-4">
       <Panel>
         <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "contracts")}</h2>
-        {!viewOnly ? (
-          <div className="mb-3 flex flex-wrap gap-2">
-            <input className="h-11 min-w-40 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(locale, "contractTitle")} />
-            <Button className="min-h-11" onClick={() => createContractCase({ data: { title } }).then(() => { setTitle(""); refresh(); }).catch(fail)}>{t(locale, "add")}</Button>
+        {hrOnly ? <p className="mb-2 text-sm text-muted">{t(locale, "hrLimitedHint")}</p> : null}
+        {canWrite ? (
+          <div className="mb-3 grid gap-2">
+            <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(locale, "contractTitle")} />
+            <textarea className="min-h-20 rounded-lg border border-line bg-elevated px-3 py-2 text-sm" value={scope} onChange={(e) => setScope(e.target.value)} placeholder={t(locale, "contractScope")} />
+            <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={prerequisites} onChange={(e) => setPrerequisites(e.target.value)} placeholder={t(locale, "contractPrerequisites")} />
+            <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={openQuestions} onChange={(e) => setOpenQuestions(e.target.value)} placeholder={t(locale, "contractOpenQuestions")} />
+            <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={commercialNote} onChange={(e) => setCommercialNote(e.target.value)} placeholder={t(locale, "commercialNote")} />
+            <select className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={siteId} onChange={(e) => setSiteId(e.target.value)}>
+              <option value="">{t(locale, "contractSite")}</option>
+              {data.data.sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+            </select>
+            <Button className="min-h-11" onClick={() => createContractCase({ data: { title, siteId: siteId ? Number(siteId) : null, scope, prerequisites, openQuestions, commercialNote } }).then(() => { setTitle(""); setScope(""); setPrerequisites(""); setOpenQuestions(""); setCommercialNote(""); refresh(); }).catch(fail)} disabled={!title.trim() || !scope.trim()}>{t(locale, "add")}</Button>
           </div>
         ) : null}
-        <p className="mb-2 text-sm text-muted">{t(locale, "rowCount")}: {data.data?.count ?? 0}</p>
-        <ul className="grid gap-2 text-sm">
-          {(data.data?.cases ?? []).map((c) => (
-            <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2">
-              <span>{c.title} · {c.status}</span>
-              {!viewOnly ? (
-                <span className="flex flex-wrap gap-2">
-                  <Button className="min-h-11" variant="outline" onClick={() => submitContractCase({ data: { caseId: c.id } }).then(refresh).catch(fail)}>{t(locale, "submit")}</Button>
-                  <Button className="min-h-11" variant="outline" onClick={() => reviewContractCase({ data: { caseId: c.id, decision: "accepted" } }).then(refresh).catch(fail)}>{t(locale, "accept")}</Button>
-                  <Button className="min-h-11" onClick={() => requestStaffing({ data: { caseId: c.id, startsOn: cairoDate(), endsOn: cairoDate(), headcount: 1 } }).then(refresh).catch(fail)}>{t(locale, "requestStaffing")}</Button>
-                </span>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+        <input className="mb-2 h-11 w-full rounded-lg border border-line bg-elevated px-3 text-sm" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t(locale, "searchContracts")} />
+        {q.trim() ? <p className="mb-2 text-sm text-muted">{t(locale, "rowCount")}: {search.data?.count ?? 0}</p> : <p className="mb-2 text-sm text-muted">{t(locale, "rowCount")}: {data.data.count}</p>}
+        {((q.trim() ? search.data?.cases : data.data.cases) ?? []).length === 0 ? <Empty>{t(locale, q.trim() ? "noContractMatches" : "noContracts")}</Empty> : (
+          <ul className="grid gap-2 text-sm">
+            {((q.trim() ? search.data?.cases : data.data.cases) ?? []).map((c) => {
+              const revision = data.data?.revisions.find((r) => r.case_id === c.id && r.revision === c.current_revision);
+              const review = data.data?.reviews.find((r) => r.case_id === c.id && r.revision === c.current_revision)
+                ?? data.data?.reviews.filter((r) => r.case_id === c.id).at(-1);
+              return (
+                <li key={c.id} className="grid gap-2 rounded-lg border border-line px-3 py-2">
+                  <span>{c.title} · {c.status} · r{c.current_revision}</span>
+                  {revision && !hrOnly ? (
+                    <p className="text-muted">{revision.scope}{revision.prerequisites ? ` · ${revision.prerequisites}` : ""}{revision.open_questions ? ` · ${revision.open_questions}` : ""}{access?.commercial && revision.commercial_note ? ` · ${revision.commercial_note}` : ""}</p>
+                  ) : null}
+                  {review?.issues ? <p>{t(locale, "unresolvedIssues")}: {review.issues}</p> : null}
+                  {canWrite || canReview || canRequestStaffing ? (
+                    <span className="flex flex-wrap gap-2">
+                      {canWrite && c.status === "draft" ? (
+                        <Button className="min-h-11" variant="outline" onClick={() => submitContractCase({ data: { caseId: c.id } }).then(refresh).catch(fail)}>{t(locale, "submit")}</Button>
+                      ) : null}
+                      {canReview && c.status === "submitted" && c.created_by !== data.data?.actorId ? (
+                        <>
+                          <Button className="min-h-11" variant="outline" onClick={() => reviewContractCase({ data: { caseId: c.id, decision: "accepted" } }).then(refresh).catch(fail)}>{t(locale, "accept")}</Button>
+                          <input className="h-11 min-w-40 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm" value={issues} onChange={(e) => setIssues(e.target.value)} placeholder={t(locale, "contractIssues")} />
+                          <Button className="min-h-11" variant="outline" onClick={() => reviewContractCase({ data: { caseId: c.id, decision: "returned", issues } }).then(() => { setIssues(""); refresh(); }).catch(fail)}>{t(locale, "returnReview")}</Button>
+                        </>
+                      ) : null}
+                      {canReview && c.status === "submitted" && c.created_by === data.data?.actorId ? (
+                        <p className="text-muted">{t(locale, "needsOtherReviewer")}</p>
+                      ) : null}
+                      {canWrite && c.status !== "submitted" ? (
+                        <>
+                          <input className="h-11 min-w-40 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm" value={reviseScope} onChange={(e) => setReviseScope(e.target.value)} placeholder={t(locale, "contractScope")} />
+                          <Button className="min-h-11" variant="outline" onClick={() => reviseContractCase({ data: { caseId: c.id, scope: reviseScope || revision?.scope, prerequisites: revision?.prerequisites, openQuestions: revision?.open_questions, commercialNote: revision?.commercial_note } }).then(() => { setReviseScope(""); refresh(); }).catch(fail)}>{t(locale, "reviseContract")}</Button>
+                        </>
+                      ) : null}
+                      {canRequestStaffing && (c.status === "accepted" || c.status === "staffing_requested") ? (
+                        <span className="grid w-full gap-2">
+                          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" type="date" value={startsOn} onChange={(e) => setStartsOn(e.target.value)} />
+                          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} />
+                          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={headcount} onChange={(e) => setHeadcount(e.target.value)} placeholder={t(locale, "staffingHeadcount")} />
+                          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={skills} onChange={(e) => setSkills(e.target.value)} placeholder={t(locale, "staffingSkills")} />
+                          <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={accessRequirements} onChange={(e) => setAccessRequirements(e.target.value)} placeholder={t(locale, "staffingAccess")} />
+                          <Button className="min-h-11" onClick={() => requestStaffing({ data: { caseId: c.id, startsOn, endsOn, headcount: Number(headcount), skills, siteId: c.site_id, accessRequirements } }).then(refresh).catch(fail)}>{t(locale, "requestStaffing")}</Button>
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <Button className="mt-3 min-h-11" variant="outline" onClick={() => exportContracts().then((payload) => {
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "contracts.json";
+          a.click();
+          URL.revokeObjectURL(url);
+        }).catch(fail)}>{t(locale, "exportContracts")}</Button>
       </Panel>
       <Panel>
         <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "staffingRequests")}</h2>
-        <ul className="grid gap-1 text-sm">{(staffing.data?.rows ?? []).map((r) => <li key={r.id}>{r.title} · {r.headcount} · {r.skills}</li>)}</ul>
+        <p className="mb-2 text-sm text-muted">{t(locale, "requestedStaffing")}</p>
+        {(staffing.data?.rows ?? []).length === 0 ? <p className="text-sm text-muted">{t(locale, "none")}</p> : (
+          <ul className="grid gap-1 text-sm">{(staffing.data?.rows ?? []).map((r) => <li key={r.id}>{r.title} · {r.starts_on}–{r.ends_on} · {r.headcount} · {r.skills} · {r.site_name || r.site_id || "—"} · {r.access_requirements} · {t(locale, "notConfirmedAssignment")}</li>)}</ul>
+        )}
       </Panel>
     </div>
   );
+}
+
+export function WorkerContractDesk({ locale }: { locale: Locale }) {
+  const access = useQuery({ queryKey: ["contract-access"], queryFn: () => contractAccess() });
+  if (!access.data?.allowed) return null;
+  return <ContractDesk locale={locale} viewOnly={false} />;
 }
 
 function incidentLabel(locale: Locale, status: string) {
