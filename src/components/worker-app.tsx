@@ -330,7 +330,7 @@ export function WorkerApp({
         ) : null}
         <div hidden={tab !== "reports"}>
           <details>
-            <summary className="ops-link">{locale==="ar"?"تقارير ميدانية أخرى":"Other field reports"}</summary>
+            <summary className="ops-link min-h-12 w-full text-accent">{locale==="ar"?"تقارير ميدانية أخرى":"Other field reports"}</summary>
             <ReportsTab
               key={ownerKey}
               home={home}
@@ -1115,6 +1115,7 @@ function ReportsTab({
         <div className="mb-2 grid grid-cols-2 gap-2">
           <select
             className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm"
+            aria-label={t(locale, "fieldReport")}
             value={kind}
             onChange={(e) => setKind(e.target.value as "report" | "site_issue")}
           >
@@ -1147,12 +1148,14 @@ function ReportsTab({
         ) : null}
         <input
           className="h-11 w-full rounded-lg border border-line bg-elevated px-3 text-sm"
+          aria-label={t(locale, "reportTitle")}
           placeholder={t(locale, "reportTitle")}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
         <textarea
           className="mt-2 min-h-28 w-full rounded-lg border border-line bg-elevated px-3 py-2 text-sm"
+          aria-label={t(locale, "reportBody")}
           placeholder={t(locale, "reportBody")}
           value={body}
           onChange={(e) => setBody(e.target.value)}

@@ -34,3 +34,9 @@ Workers can filter work orders by due or completed, switch to a status board, op
 A site radius of 2,500 m describes a 5 km diameter. Under the default accuracy limit, a GPS reading with an 800 m uncertainty radius passes the location check through 1,700 m from the center. At 2,200 m it requires review for check-in. At 3,301 m it is fully outside. Active checkout retains its poor-fix exception. These are regression tests of existing behavior. No attendance policy, tenant permissions or payroll rules changed in this phase.
 
 Local checks used Node 24.19 and synthetic data. All 295 application tests passed. The build used the temporary Windows Vite launcher with migrations skipped. Edge with mocked responses covered English and Arabic, light and dark, 320 and 390 px widths, filters, board, opening the update and leave forms, assignment navigation and all five site tools. Switching sites while checked in preserved the original checkout target. No live submissions, physical devices or production records were tested.
+
+## Phase 2C Reports and Expenses
+
+Workers can filter records by status and switch between the current site and all sites. Totals cover the selected site scope across all dates. The daily report action opens the latest version for the current site and Cairo date. It resumes drafts and returned reports with reviewer feedback, or displays submitted and approved reports.
+
+Local verification covered English and Arabic in Edge at 320 and 390 px, including resuming returned reports, retaining expense drafts, and switching sites. All 295 application tests passed with synthetic data on Node 24.19. TypeScript passed and lint reported five existing warnings. Browser checks used mocked responses.

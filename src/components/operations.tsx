@@ -617,6 +617,7 @@ function Form({
         <input
           name={k}
           type={type}
+          inputMode={k === "amount" ? "decimal" : undefined}
           required={required}
           maxLength={k === "title" ? 200 : 3000}
           defaultValue={fieldVal(k, def)}
@@ -756,6 +757,9 @@ function Form({
         )}
         {a === "report" && (
           <>
+            {typeof r.feedback === "string" && r.feedback && (
+              <p dir="auto" className="text-warn">{r.feedback}</p>
+            )}
             {input("day", "date", true, d.today)}
             {narrative.map((k) => input(k, "area"))}
             {select("status", "draft submitted", "draft")}
@@ -790,7 +794,7 @@ function Form({
           </p>
         )}
         <Button type="submit" disabled={mutation.isPending}>
-          {mutation.isPending ? "…" : l("save")}
+          {mutation.isPending ? "…" : a === "expense" && !d.admin ? (ar ? "إرسال المصروف" : "Submit expense") : l("save")}
         </Button>
       </form>
     </Sheet>
@@ -840,7 +844,8 @@ export function Workspace({
     [drafts, setDrafts] = useState<Record<string, DraftFields>>({}),
     [doc, read] = useState<Report>(),
     [board, toggle] = useState(false),
-    [history, all] = useState(false);
+    [history, all] = useState(false),
+    [filter, setFilter] = useState("");
 
   // Clear in-memory drafts and open editor whenever the authenticated owner changes.
   useEffect(() => {
@@ -854,6 +859,7 @@ export function Workspace({
     set(view);
     read(undefined);
     all(false);
+    setFilter("");
   }, [view]);
 
   // Sync selected site from parent without interrupting an open form draft.
@@ -863,6 +869,7 @@ export function Workspace({
   }, [selectedSiteId, editor]);
 
   const handleChooseSite = (nextSiteId: number) => {
+    setFilter("");
     choose(nextSiteId);
     onSelectSite?.(nextSiteId);
   };
@@ -966,19 +973,31 @@ export function Workspace({
       .filter((x) => x.status === status)
       .reduce((v, x) => v + Math.round(x.amount * 100), 0) / 100;
   const historyAvailable = ["reports", "expenses"].includes(tab);
+  const workerRecords = mobile && !today && historyAvailable && !d.admin;
+  const latestToday = (siteId: number) =>
+    d.reports
+      .filter((x) => x.site_id === siteId && x.user_id === owner && x.day === d.today)
+      .sort((a, b) => b.version - a.version)[0];
+  const daily = s && !history ? latestToday(s.id) : undefined;
+  const resume = (report: Report) => start("report", { ...report, ...report.snapshot }, report.site_id);
+  const records = tab === "reports" ? reports : expenses;
+  const statusesInScope = [...new Set(records.map((row) => row.status))];
+  const activeFilter = workerRecords && statusesInScope.includes(filter) ? filter : "";
+  const matches = (row: { status: string }) => !activeFilter || row.status === activeFilter;
   const reportRow = (x: Report) => (
     <article key={x.id}>
       <div className="ops-row">
         <button className="ops-link" onClick={() => read(x)}>
           <FileText size={16} />
-          {x.day} · V{x.version} · {x.snapshot.engineer}
+          <bdi>{x.day} · V{x.version}</bdi>{!workerRecords && <> · {x.snapshot.engineer}</>}
         </button>
         <Tag value={x.status} l={l} />
       </div>
       <p>
-        {x.snapshot.site.name} · {x.snapshot.work}
+        {(!workerRecords || history || !s) && <><bdi>{x.snapshot.site.name}</bdi> · </>}
+        <bdi>{x.snapshot.work}</bdi>
       </p>
-      <p className="text-warn">{x.feedback}</p>
+      {x.feedback && <p className="text-warn" dir="auto">{x.feedback}</p>}
       <div className="ops-row mt-2">
         <Button size="sm" variant="outline" onClick={() => read(x)}>
           {ar ? "عرض وطباعة" : "View & print"}
@@ -998,7 +1017,7 @@ export function Workspace({
               y.day === x.day &&
               y.version > x.version,
           ) && (
-            <Button size="sm" onClick={() => start("report", { ...x, ...x.snapshot })}>
+            <Button size="sm" onClick={() => resume(x)}>
               {ar ? "متابعة" : "Continue"}
             </Button>
           )}
@@ -1009,12 +1028,7 @@ export function Workspace({
   if (today && mobile) {
     const permittedSite = selectedPermittedSite;
     const displaySiteName = workSiteName ?? permittedSite?.name ?? null;
-    const siteReportsToday = permittedSite
-      ? d.reports
-          .filter((x) => x.site_id === permittedSite.id && x.user_id === owner && x.day === d.today)
-          .sort((a, b) => b.version - a.version)
-      : [];
-    const latestReportToday = siteReportsToday[0] ?? null;
+    const latestReportToday = permittedSite ? latestToday(permittedSite.id) : undefined;
     const editableReportToday =
       latestReportToday && ["draft", "returned"].includes(latestReportToday.status)
         ? latestReportToday
@@ -1309,36 +1323,38 @@ export function Workspace({
   else if (tab === "reports")
     content = (
       <>
-        {s && !history && add("report")}
-        {reports.length ? reports.map(reportRow) : empty}
+        {!workerRecords && s && !history && add("report")}
+        {reports.length ? reports.filter(matches).map(reportRow) : empty}
       </>
     );
   else if (tab === "expenses")
     content = (
       <>
-        <div className="ops-row">
+        {!workerRecords && <div className="ops-row">
           {s && !history && add("expense")}
           <strong>
             {l("approved")} {total("approved").toFixed(2)} · {l("submitted")}{" "}
             {total("submitted").toFixed(2)} EGP
           </strong>
-        </div>
+        </div>}
         {expenses.length
-          ? expenses.map((x) => (
+          ? expenses.filter(matches).map((x) => (
               <article key={x.id}>
                 <div className="ops-row">
                   <strong>
-                    {x.amount.toFixed(2)} EGP · {l(x.category)}
+                    <bdi>{x.amount.toFixed(2)} EGP</bdi>{!workerRecords && <> · {l(x.category)}</>}
                   </strong>
                   <span className="shrink-0 whitespace-nowrap">
                   <Tag l={l} value={x.status} />
                 </span>
                 </div>
                 <small>
-                  {x.site_name} · {x.engineer} · {x.day}
+                  {workerRecords && <>{l(x.category)} · </>}
+                  {(!workerRecords || history || !s) && <><bdi>{x.site_name}</bdi> · </>}
+                  {!workerRecords && <>{x.engineer} · </>}<bdi>{x.day}</bdi>
                 </small>
-                <p>{x.description}</p>
-                <p className="text-warn">{x.review_note}</p>
+                <p dir="auto">{x.description}</p>
+                {x.review_note && <p className="text-warn" dir="auto">{x.review_note}</p>}
                 <div className="ops-row mt-2">
                   {photo(x.photo_id)}
                   {current(x) && d.admin && x.status === "submitted" && (
@@ -1555,7 +1571,62 @@ export function Workspace({
           )}
         </>
       )}
-      {!today && !workerTasks && (
+      {workerRecords && (
+        <div className="wk-jobs">
+          <h1>{l(tab)}</h1>
+          {s && (
+            <>
+              <div className="wk-pages !grid-cols-2 mb-3" role="group" aria-label={l("site")}>
+                <button aria-pressed={!history} onClick={() => { all(false); setFilter(""); }}>{l("site")}</button>
+                <button aria-pressed={history} onClick={() => { all(true); setFilter(""); }}>{ar ? "كل المواقع" : "All sites"}</button>
+              </div>
+              {!history && (
+                <label className="wk-site-choice">
+                  <Building2 size={19} aria-hidden />
+                  <span className="sr-only">{l("site")}</span>
+                  <select value={s.id} onChange={(event) => handleChooseSite(Number(event.target.value))}>
+                    {d.sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+                  </select>
+                </label>
+              )}
+            </>
+          )}
+          {s && !history && (
+            <div className="my-4 [&>button]:w-full">
+              {tab === "expenses" ? add("expense") : !daily ? add("report") :
+                ["draft", "returned"].includes(daily.status) ? (
+                  <Button onClick={() => resume(daily)}>
+                    <FileText size={18} />{ar ? "متابعة تقرير اليوم" : "Continue today’s report"}
+                  </Button>
+                ) : (
+                  <Button onClick={() => read(daily)}>
+                    <FileText size={18} />{ar ? "عرض تقرير اليوم" : "View today’s report"}
+                  </Button>
+                )}
+            </div>
+          )}
+          {tab === "expenses" && (
+            <div className="grid grid-cols-2 gap-3 border-b border-line py-4">
+              {["approved", "submitted"].map((status) => (
+                <div key={status}>
+                  <small>{l(status)} · EGP</small>
+                  <div className="text-xl font-bold tabular-nums"><bdi>{total(status).toFixed(2)}</bdi></div>
+                </div>
+              ))}
+            </div>
+          )}
+          {statusesInScope.length > 1 && (
+            <div className="wk-filters" role="group" aria-label={l("status")}>
+              {["", ...statusesInScope].map((status) => (
+                <button key={status} aria-pressed={activeFilter === status} onClick={() => setFilter(status)}>
+                  {status ? l(status) : ar ? "الكل" : "All"} {status ? records.filter((row) => row.status === status).length : records.length}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {!today && !workerTasks && !workerRecords && (
         <>
           <div className="ops-row">
             <h1>{mobile ? l(tab) : ar ? "مساحة الموقع" : "Site workspace"}</h1>
@@ -1600,7 +1671,7 @@ export function Workspace({
       )}
       {(q.isError || q.isPaused) && <Load q={q} locale={locale} />}
       {!s && <small>{ar ? "لا توجد مواقع نشطة متاحة" : "No active sites available"}</small>}
-      <section className={workerTasks && tab === "orders" && !d.admin ? "min-w-0" : "ops-list ops-panel"}>{content}</section>
+      <section className={workerTasks && tab === "orders" && !d.admin ? "min-w-0" : workerRecords ? "ops-list ops-panel wk-jobs mt-3 !p-4" : "ops-list ops-panel"}>{content}</section>
       {editor && (
         <Form
           editor={editor}
