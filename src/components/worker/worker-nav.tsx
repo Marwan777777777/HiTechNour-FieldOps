@@ -4,7 +4,7 @@ import { type Locale, type Msg, t } from "@/lib/i18n";
 export type WorkerTab = "home" | "jobs" | "reports" | "expenses" | "me";
 
 const TABS: { id: WorkerTab; label: Msg; icon: typeof Home }[] = [
-  { id: "home", label: "today", icon: Home },
+  { id: "home", label: "myDay", icon: Home },
   { id: "jobs", label: "tasks", icon: Calendar },
   { id: "reports", label: "reports", icon: FileText },
   { id: "expenses", label: "expenses", icon: Receipt },

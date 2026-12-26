@@ -38,7 +38,7 @@ import { TodaySecondarySections } from "./worker/today-secondary-sections";
 import { WorkerGreeting } from "./worker/worker-header";
 import { WorkerNav, type WorkerTab } from "./worker/worker-nav";
 import { WorkerBoards, WorkerContractDesk, WorkerKnowledge } from "./platform-desk";
-import { MissedPunchSlot } from "./worker/missed-punch-slot";
+import { ManagerOperations } from "./worker/manager-operations";
 import "./worker/worker-shell.css";
 import { Sheet } from "@/components/ui/sheet";
 import {
@@ -106,7 +106,7 @@ export function WorkerApp({
   const gps = useGpsAcquisition();
   const [tab, setTab] = useState<Tab>("home");
   const [taskPage, setTaskPage] = useState<TaskPage>("orders");
-  const [missedPunchOpen, setMissedPunchOpen] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
   function navigateTo(next: Tab) {
     if (next === "jobs") setTaskPage("orders");
     setTab(next);
@@ -310,6 +310,7 @@ export function WorkerApp({
         {tab === "home" ? (
           <>
             <WorkerGreeting
+              onOperations={home.me.role === "manager" ? () => setManagerOpen(true) : undefined}
               locale={locale}
               fullName={home.me.full_name}
               today={home.today}
@@ -354,16 +355,15 @@ export function WorkerApp({
         </div>
         {tab === "home" ? (
           <>
-            <MissedPunchSlot locale={locale} onRequest={() => setMissedPunchOpen(true)} />
-            <MissedPunchSheet
-              open={missedPunchOpen}
-              onOpenChange={setMissedPunchOpen}
-              locale={locale}
-              home={home}
-              queue={queue}
-              defaultSiteId={siteCtx.attendanceSite?.id ?? siteCtx.recordedShiftSite?.id ?? null}
-              defaultType={home.isCheckedIn ? "check_out" : "check_in"}
-            />
+            {home.me.role === "manager" && (
+              <ManagerOperations
+                open={managerOpen}
+                onOpenChange={setManagerOpen}
+                locale={locale}
+                today={home.today}
+                userId={home.me.user_id}
+              />
+            )}
             <TodaySecondarySections
               home={home}
               locale={locale}
@@ -702,9 +702,9 @@ function HomeTab({
           {home.pendingRequests.map((req: AttendanceRequestRow) => (
             <div
               key={req.id}
-              className="rounded-xl border border-warn/30 bg-[var(--wk-warn-soft)] p-3 text-xs text-fg"
+              className="rounded-xl border-s-4 border-warn bg-[var(--wk-warn-soft)] p-3 text-xs text-fg"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-warn">
                   {req.request_kind === "missed_punch" ? t(locale, "missedPunchKind") : t(locale, "attendanceRequests")} · {req.type === "check_in" ? t(locale, "checkIn") : t(locale, "checkOut")}
                 </span>
@@ -948,6 +948,7 @@ function HomeTab({
         </div>
       </Sheet>
       <MissedPunchSheet
+        key={`${site?.id ?? "none"}:${home.isCheckedIn}`}
         open={missedPunchOpen}
         onOpenChange={setMissedPunchOpen}
         locale={locale}

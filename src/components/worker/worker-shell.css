@@ -123,6 +123,11 @@
   border-radius: 16px;
 }
 
+.worker-shell .wk-punch {
+  border-top: 3px solid var(--wk-action);
+  box-shadow: 0 5px 16px rgb(15 23 42 / 5%);
+}
+
 .worker-shell .wk-primary-btn {
   background: var(--wk-action);
   color: var(--wk-on-action);

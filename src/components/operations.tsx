@@ -1035,7 +1035,7 @@ export function Workspace({
   let content: ReactNode;
   if (today && mobile) {
     const permittedSite = selectedPermittedSite;
-    const displaySiteName = workSiteName ?? permittedSite?.name ?? null;
+    const displaySiteName = hideTodaySiteSelect ? null : workSiteName ?? permittedSite?.name ?? null;
     const latestReportToday = permittedSite ? latestToday(permittedSite.id) : undefined;
     const editableReportToday =
       latestReportToday && ["draft", "returned"].includes(latestReportToday.status)
@@ -1103,7 +1103,7 @@ export function Workspace({
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
-              <h2 className="truncate font-display text-sm font-bold text-fg">
+              <h2 className="font-display text-base font-bold text-fg">
                 {t(locale, "todaysWorkTitle")}
               </h2>
               {displaySiteName ? (
@@ -1127,7 +1127,7 @@ export function Workspace({
             {visibleAssignments.map((a) => (
               <div
                 key={`assign-${a.id}`}
-                className="rounded-xl border border-line bg-elevated/70 px-3 py-2 text-xs"
+                className="border-s-2 border-accent ps-3 py-1 text-sm"
               >
                 <p className="text-xs font-medium text-muted">{t(locale, "instructions")}</p>
                 {a.task ? <p className="font-semibold text-fg">{a.task}</p> : null}
@@ -1140,15 +1140,18 @@ export function Workspace({
                 key={x.id}
                 type="button"
                 onClick={() => start("task", x, x.site_id)}
-                className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-line bg-elevated/55 px-3 py-2 text-start text-xs transition-colors hover:border-line-strong"
+                className="flex min-h-14 w-full items-center justify-between gap-2 border-t border-line py-2.5 text-start text-sm hover:bg-elevated"
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <CheckCheck className="size-4 shrink-0 text-accent" aria-hidden />
                   <span className="min-w-0">
-                    <span className="block truncate font-semibold text-fg">{x.title}</span>
+                    <span className="block break-words font-semibold text-fg">{x.title}</span>
                     {x.zone || x.due_date ? (
-                      <span className="block truncate text-[11px] text-muted">
-                        {[x.zone, x.due_date].filter(Boolean).join(" · ")}
+                      <span className="block text-xs text-muted">
+                        {x.zone && <bdi>{x.zone} · </bdi>}
+                        {x.due_date && x.due_date < d.today ? (
+                          <span className="font-medium text-warn">{ar ? "متأخر" : "Overdue"} · <bdi>{x.due_date}</bdi></span>
+                        ) : x.due_date ? (ar ? "مستحق اليوم" : "Due today") : null}
                       </span>
                     ) : null}
                   </span>
@@ -1195,7 +1198,7 @@ export function Workspace({
                     </span>
                   ) : null}
                   <FileText className="size-4 shrink-0 text-accent" aria-hidden />
-                  <span className="w-full truncate text-[11px] font-semibold text-fg">
+                  <span className="w-full text-xs font-semibold text-fg">
                     {t(locale, "quickActionDailyReport")}
                   </span>
                 </button>
@@ -1211,7 +1214,7 @@ export function Workspace({
                     </span>
                   ) : null}
                   <Receipt className="size-4 shrink-0 text-accent" aria-hidden />
-                  <span className="w-full truncate text-[11px] font-semibold text-fg">
+                  <span className="w-full text-xs font-semibold text-fg">
                     {t(locale, "quickActionExpense")}
                   </span>
                 </button>
@@ -1227,7 +1230,7 @@ export function Workspace({
                     </span>
                   ) : null}
                   <TriangleAlert className="size-4 shrink-0 text-warn" aria-hidden />
-                  <span className="w-full truncate text-[11px] font-semibold text-fg">
+                  <span className="w-full text-xs font-semibold text-fg">
                     {t(locale, "quickActionBlocker")}
                   </span>
                 </button>

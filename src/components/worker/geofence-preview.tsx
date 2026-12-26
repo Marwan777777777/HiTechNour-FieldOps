@@ -107,7 +107,7 @@ export function GeofencePreview({
     >
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="block h-[100px] w-full select-none"
+        className="block h-[92px] w-full select-none"
         role="img"
         aria-label={
           site
@@ -214,7 +214,7 @@ export function GeofencePreview({
       </svg>
 
       {/* Corner factual telemetry overlays */}
-      <div className="pointer-events-none absolute inset-x-2 top-1.5 flex items-center justify-between gap-2 text-[10px] font-medium">
+      <div className="pointer-events-none absolute inset-x-2 top-1.5 flex items-center justify-between gap-2 text-xs font-medium">
         {hasValidSite ? (
           <span
             dir="ltr"
@@ -229,20 +229,10 @@ export function GeofencePreview({
           dir={hasValidPos ? "ltr" : undefined}
           className={`${hasValidPos ? "wk-num" : ""} rounded bg-surface/85 px-1.5 py-0.5 text-fg backdrop-blur-[2px]`}
         >
-          {hasValidPos ? `±${Math.round(pos.accuracy)} m` : schematicTag}
+          {hasValidPos && distanceMeters != null ? formatDistance(distanceMeters) : schematicTag}
         </span>
       </div>
 
-      {hasValidPos && distanceMeters != null ? (
-        <div className="pointer-events-none absolute bottom-1.5 end-2">
-          <span
-            dir="ltr"
-            className="wk-num rounded bg-surface/85 px-1.5 py-0.5 text-[10px] font-medium text-muted backdrop-blur-[2px]"
-          >
-            {formatDistance(distanceMeters)}
-          </span>
-        </div>
-      ) : null}
     </div>
   );
 }

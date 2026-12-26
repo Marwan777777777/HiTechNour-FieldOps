@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Clock,
   FileQuestion,
+  ClockAlert,
   Loader2,
   LogIn,
   LogOut,
@@ -394,12 +395,12 @@ export function AttendanceCard({
   return (
     <section
       aria-label={t(locale, "siteAttendance")}
-      className="wk-card min-w-0 overflow-hidden p-3.5 shadow-sm sm:p-4"
+      className="wk-card wk-punch min-w-0 overflow-hidden p-4 sm:p-5"
     >
       {/* Top row: Selected site + integrated picker & View map controls */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 basis-32">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+          <p className="text-xs font-medium text-muted">
             {kickerText}
           </p>
           <h2 className="mt-0.5 break-words font-display text-lg font-bold leading-snug text-fg">
@@ -412,7 +413,7 @@ export function AttendanceCard({
             <button
               type="button"
               onClick={onOpenSitePicker}
-              className="inline-flex min-h-9 items-center gap-1 whitespace-nowrap rounded-lg border border-line bg-elevated px-2.5 text-xs font-semibold text-fg transition-colors hover:border-line-strong"
+              className="inline-flex min-h-11 items-center gap-1 whitespace-nowrap rounded-lg bg-elevated px-2.5 text-xs font-semibold text-fg transition-colors hover:border-line-strong"
               aria-label={
                 isCheckedIn ? t(locale, "checkoutOtherSiteBtn") : t(locale, "changeSite")
               }
@@ -429,7 +430,7 @@ export function AttendanceCard({
               type="button"
               onClick={() => setMapOpen((v) => !v)}
               aria-expanded={mapOpen}
-              className={`inline-flex min-h-9 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-11 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold transition-colors ${
                 mapOpen
                   ? "border-accent bg-[var(--wk-action-soft)] text-accent"
                   : "border-line bg-elevated text-fg hover:border-line-strong"
@@ -463,7 +464,7 @@ export function AttendanceCard({
       ) : null}
 
       {/* Active shift hero timer OR architectural SVG geofence preview (collapsed when expanded map is open) */}
-      {cardState !== "no_sites" && !mapOpen ? (
+      {cardState !== "no_sites" && !mapOpen && (activeShift.confirmed || !attendanceState.isBlockedOrRecovering) ? (
         <div className="mt-3">
           {activeShift.confirmed ? (
             <ActiveShiftTimer
@@ -516,12 +517,12 @@ export function AttendanceCard({
                 {checkedInTimeStr}
               </span>
             </span>
-          ) : gps.distanceFromCenterMeters != null && !attendanceState.isBlockedOrRecovering ? (
+          ) : gps.accuracyMeters != null && !attendanceState.isBlockedOrRecovering ? (
             <span className="text-xs text-muted">
               <span dir="ltr" className="wk-num font-semibold text-fg">
-                {gps.distanceFromCenterMeters} m
+                ±{gps.accuracyMeters} m
               </span>{" "}
-              {t(locale, "distanceFromCenterShort")}
+              {t(locale, "accuracy")}
             </span>
           ) : null}
         </div>
@@ -555,23 +556,23 @@ export function AttendanceCard({
           <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
             {t(locale, "gpsRecoveryTitle")}
           </p>
-          <p className="mt-1 text-xs leading-relaxed text-muted">
+          {!support && <p className="mt-1 text-xs leading-relaxed text-muted">
             {cardState === "outside_geofence"
               ? t(locale, "gpsRecoveryOutside")
               : cardState === "gps_timeout" || cardState === "gps_unsupported"
                 ? t(locale, "gpsRecoveryTimeout")
                 : t(locale, "gpsRecoveryDenied")}
-          </p>
+          </p>}
           <div className="mt-2 flex flex-wrap gap-2">
-            <button
+            {primaryAction.kind !== "retry_gps" && !secondaryActions.includes("retry_gps") && <button
               type="button"
               onClick={onRetryGps}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-fg"
             >
               <RefreshCw className="size-3.5" />
               {t(locale, "retryGps")}
-            </button>
-            {canShowMap ? (
+            </button>}
+            {canShowMap && !mapOpen ? (
               <button
                 type="button"
                 onClick={() => setMapOpen(true)}
@@ -648,16 +649,15 @@ export function AttendanceCard({
         </div>
       ) : null}
 
-      {secondaryActions.includes("request_missed_punch") || attendanceState.completedToday || attendanceState.activeShift.confirmed ? (
-        <button
-          type="button"
-          onClick={onRequestMissedPunch}
-          className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-elevated px-3 text-sm font-semibold text-fg"
-        >
-          <FileQuestion className="size-4 shrink-0" />
-          <span>{t(locale, "forgotPunch")}</span>
-        </button>
-      ) : null}
+      <button
+        type="button"
+        disabled={queue.blocked || isSubmitting}
+        onClick={onRequestMissedPunch}
+        className="mt-1 flex min-h-11 w-full items-center justify-center gap-2 text-sm font-semibold text-accent disabled:opacity-60"
+      >
+        <ClockAlert className="size-4 shrink-0" aria-hidden />
+        <span>{t(locale, "forgotPunch")}</span>
+      </button>
     </section>
   );
 }
