@@ -16,7 +16,7 @@ The later product direction is a project-management platform that keeps field op
 | F07 | Username unique inside one organization. Login resolves the stored email from organization context. Existing tenant 1 `@hitechnour.local` credentials stay valid | Same username in two tenants maps to two emails |
 | F08 | Desk navigation for departments, access, projects, contracts, knowledge and platform. CEO remains view-only. Workers can search knowledge from Me | Shell wiring; browser pass still unverified |
 | F09 | Contract case, technical review, staffing request after acceptance. HR payload omits commercial notes. Retries reuse the staffing row | HR sees staffing without prices; unrelated manager denied |
-| F10 | Manual revisions, incidents, permission-filtered exact search. Unresolved incidents stay unresolved. RAG deferred | Restricted and superseded manuals omitted; foreign tenant search empty |
+| F10 | Immutable manual revisions with source, page and firmware; incident records with work-order links; permission-filtered exact search for model numbers and error codes plus Arabic and English keywords. Unresolved incidents stay unresolved and are never treated as verified remedies. RAG deferred | Restricted, draft and superseded manuals omitted; grant revocation rechecked on open; foreign tenant search empty |
 
 ## Owner decisions recorded 26 December 2026
 
