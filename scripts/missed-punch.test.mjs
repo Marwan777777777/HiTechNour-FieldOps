@@ -74,8 +74,15 @@ describe("missed punch requests", () => {
       assert.equal(row.request_kind, "missed_punch");
       const sheet = readFileSync(new URL("../src/components/worker/missed-punch-sheet.tsx", import.meta.url), "utf8");
       assert.doesNotMatch(sheet, /reason\.trim\(\)\.length < 5/);
+      assert.doesNotMatch(sheet, /disabled=\{[^}]*reason/);
+      assert.match(sheet, /optional/);
       const server = readFileSync(new URL("../src/lib/server/missed-punch.ts", import.meta.url), "utf8");
       assert.doesNotMatch(server, /reason\.length < 5/);
+      const copy = readFileSync(new URL("../src/lib/i18n.ts", import.meta.url), "utf8");
+      assert.doesNotMatch(copy, /missedPunchReasonPlaceholder: "Explain why the punch was missed \(at least 5 characters\)/);
+      assert.doesNotMatch(copy, /missedPunchReasonPlaceholder: "وضح سبب تفويت التسجيل \(٥ أحرف على الأقل\)/);
+      const worker = readFileSync(new URL("../src/components/worker-app.tsx", import.meta.url), "utf8");
+      assert.match(worker, /MissedPunchSheet/);
     } finally {
       await pg.close();
     }
