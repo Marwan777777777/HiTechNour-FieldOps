@@ -229,7 +229,7 @@ export function WorkerGreeting({
     <div className="mb-3 flex items-center justify-between gap-3">
       <div className="min-w-0">
         <p className="text-xs font-medium text-muted"><bdi>{dateLabel}</bdi></p>
-        <h1 className="truncate font-display text-xl font-bold tracking-tight text-fg">
+        <h1 className="break-words font-display text-xl font-bold tracking-tight text-fg">
           {t(locale, greetingKey)}
           {locale === "ar" ? "، " : ", "}
           {firstName}
