@@ -1,6 +1,6 @@
 import { addCairoDays, cairoDate, cairoToIso, STALE_SHIFT_HOURS } from "../geo.ts";
 import { ensureSql, FieldError, profileOf, type DbClient } from "./attendance-request.ts";
-import { adminTenant, denySelfApproval } from "./access.ts";
+import { adminTenant } from "./access.ts";
 import type { Sql } from "../db.ts";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -320,7 +320,6 @@ export async function executeDecideMissedPunch(
     for update`;
   const req = rows[0];
   if (!req) throw new Error("REQUEST_NOT_FOUND");
-  denySelfApproval(adminUserId, req.user_id);
   if (req.request_kind !== "missed_punch") {
     throw new Error("INVALID_REQUEST_KIND: Only missed-punch requests use this decision path.");
   }

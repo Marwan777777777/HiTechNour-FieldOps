@@ -1560,7 +1560,6 @@ export async function executeReviewAttendanceRequest(
       for update`;
     const req = rows[0];
     if (!req) throw new Error("REQUEST_NOT_FOUND");
-    denySelfApproval(adminUserId, req.user_id);
     if (req.request_kind === "missed_punch") {
       return executeDecideMissedPunch(tx as unknown as Sql, adminUserId, data);
     }

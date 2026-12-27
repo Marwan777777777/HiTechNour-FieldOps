@@ -81,7 +81,7 @@ describe("missed punch requests", () => {
     }
   });
 
-  it("approves once, rejects independently, and blocks self-review, foreign tenant, future time and stale approval", async () => {
+  it("approves once, rejects independently, and allows admin self-review while blocking foreign tenant, future time and stale approval", async () => {
     const { pg, sql } = await setupTenants();
     try {
       await sql`insert into profiles (user_id, full_name, role, active) values ('htn_admin2', 'HTN Admin Two', 'admin', true)`;
@@ -147,10 +147,11 @@ describe("missed punch requests", () => {
         'htn_admin', 1, 'check_in', ${when.iso}, 'missed_punch', 'Admin forgot punch', 'admin-phone', 'miss-self', 'pending', 'missed_punch'
       )`;
       const selfReq = (await sql`select id from attendance_requests where client_event_id = 'miss-self'`)[0];
-      await assert.rejects(
-        executeDecideMissedPunch(sql, "htn_admin", { requestId: selfReq.id, decision: "approve" }),
-        /SELF_APPROVAL/,
-      );
+      const selfApproved = await executeDecideMissedPunch(sql, "htn_admin", { requestId: selfReq.id, decision: "approve" });
+      assert.equal(selfApproved.status, "approved");
+      const selfPunch = (await sql`select user_id, is_manual from checkins where id = ${selfApproved.checkinId}`)[0];
+      assert.equal(selfPunch.user_id, "htn_admin");
+      assert.equal(selfPunch.is_manual, true);
 
       const stale = await executeSubmitMissedPunch(sql, "htn_eng", {
         siteId: 1,
@@ -373,6 +374,9 @@ describe("missed punch requests", () => {
     assert.match(reviewSection, /approveRequest/);
     assert.doesNotMatch(rejectedSection, /approveRequest/);
     const decide = readFileSync(new URL("../src/lib/server/missed-punch.ts", import.meta.url), "utf8");
-    assert.match(decide, /denySelfApproval/);
+    assert.doesNotMatch(decide, /denySelfApproval/);
+    const review = readFileSync(new URL("../src/lib/server/admin.ts", import.meta.url), "utf8");
+    const reviewFn = review.slice(review.indexOf("export async function executeReviewAttendanceRequest"));
+    assert.doesNotMatch(reviewFn.slice(0, reviewFn.indexOf("export const reviewAttendanceRequest")), /denySelfApproval/);
   });
 });
