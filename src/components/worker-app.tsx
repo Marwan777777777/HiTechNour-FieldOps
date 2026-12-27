@@ -117,7 +117,7 @@ export function WorkerApp({
   // Queue recovery owns home while an event is unsettled. Discard late reads
   // across a punch, account switch, profile update or lock.
   useEffect(() => {
-    if (embedded || queue.blocked) return;
+    if (queue.blocked) return;
     let disposed = false;
     let running = false;
     let lastRead = Date.now();
@@ -150,7 +150,7 @@ export function WorkerApp({
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [home, queue.blocked, embedded, client, onHome]);
+  }, [home, queue.blocked, client, onHome]);
 
   const scope = useMemo(
     () => ({
@@ -295,6 +295,7 @@ export function WorkerApp({
       lang={embedded ? locale : undefined}
       data-keyboard={keyboardInset > 0 ? "open" : "closed"}
     >
+      {embedded ? <WorkerNav tab={tab} locale={locale} embedded onSelect={navigateTo} /> : null}
       <main
         className={`min-w-0 flex-1 px-3.5 pt-3 sm:px-4 ${embedded ? "pb-2" : "pb-24"}`}
         style={keyboardInset > 0 ? { paddingBottom: keyboardInset + 24 } : undefined}
@@ -386,7 +387,7 @@ export function WorkerApp({
         </div>
         {tab==="me"&&<><MeTab home={home} locale={locale} onHome={onHome}/><WorkerBoards locale={locale}/><WorkerContractDesk locale={locale}/><WorkerKnowledge locale={locale}/><details><summary className="ops-link"><Clock size={16}/>{t(locale,"history")}</summary><HistoryTab locale={locale} home={home} queue={queue}/></details></>}
       </main>
-      <WorkerNav tab={tab} locale={locale} embedded={embedded} onSelect={navigateTo} />
+      {embedded ? null : <WorkerNav tab={tab} locale={locale} onSelect={navigateTo} />}
     </div>
   );
 }

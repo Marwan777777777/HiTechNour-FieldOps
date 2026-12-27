@@ -506,4 +506,29 @@ describe("resolveWorkerAttendanceState (presentation-only resolver)", () => {
     assert.equal(completed.cardState, "ready_check_in");
     assert.deepEqual(completed.secondaryActions, ["retry_gps", "request_missed_punch"]);
   });
+
+  it("does not restore a closed shift after a rejected notice is dismissed", () => {
+    const rejected = resolveWorkerAttendanceState(makeInput({
+      isCheckedIn: false,
+      pendingRequests: [],
+      queue: {
+        ...makeInput().queue,
+        item: makePending("check_out", {
+          kind: "review",
+          receipt: { clientEventId: "late-out", outcome: "rejected", code: "NOT_CHECKED_IN" },
+        }),
+        blocked: true,
+      },
+    }));
+    assert.equal(rejected.cardState, "rejected");
+    assert.equal(rejected.activeShift.confirmed, false);
+
+    const dismissed = resolveWorkerAttendanceState(makeInput({
+      isCheckedIn: false,
+      pendingRequests: [],
+    }));
+    assert.equal(dismissed.activeShift.confirmed, false);
+    assert.equal(dismissed.cardState, "ready_check_in");
+    assert.equal(dismissed.supervisorReview.hasPendingCheckOut, false);
+  });
 });

@@ -81,7 +81,7 @@ import {
 import { isFieldRole, type Role } from "@/lib/server/types";
 import { adminListLeave, reviewLeave } from "@/lib/server/leave";
 import { exportAttendanceExcel } from "@/lib/server/attendance-excel";
-import type { HomeData } from "@/lib/server/field";
+import { refreshHome, type HomeData } from "@/lib/server/field";
 import { Sheet } from "@/components/ui/sheet";
 import { AdminBroadcast } from "./admin-broadcast";
 import { AdminSchedule } from "./admin-schedule";
@@ -311,7 +311,7 @@ export function AdminApp({
               : <Overview locale={locale} onNavigate={setTab} viewOnly={viewOnly} />}
           </>}
           {tab==="workspace"&&<Workspace locale={locale} owner={home.me.user_id} initial={project.site} view={project.view}/>}
-          {tab === "queue" ? <Queue locale={locale} viewOnly={viewOnly} onNavigate={setTab} /> : null}
+          {tab === "queue" ? <Queue locale={locale} viewOnly={viewOnly} onNavigate={setTab} onHome={onHome} /> : null}
           {tab === "people" ? <People locale={locale} home={home} /> : null}
           {tab === "attendance" ? <Attendance locale={locale} viewOnly={viewOnly} /> : null}
           {tab === "schedule" ? <AdminSchedule locale={locale} viewOnly={viewOnly} /> : null}
@@ -995,10 +995,12 @@ function Queue({
   locale,
   viewOnly,
   onNavigate,
+  onHome,
 }: {
   locale: Locale;
   viewOnly: boolean;
   onNavigate: (tab: AdminTab) => void;
+  onHome: (next: HomeData) => void;
 }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["htn-queue"], queryFn: () => listFlagged() });
@@ -1049,6 +1051,10 @@ function Queue({
     void qc.invalidateQueries({ queryKey: ["htn-worker-attendance"] });
     void qc.invalidateQueries({ queryKey: ["htn-overview"] });
     void qc.invalidateQueries({ queryKey: ["htn-leave-admin"] });
+    void refreshHome().then((next) => {
+      onHome(next);
+      qc.setQueryData(["htn-home"], next);
+    }).catch(() => undefined);
   };
 
   if (q.isLoading || attRequests.isLoading || rejectedQuery.isLoading || leave.isLoading) return <Skeleton className="h-64" />;

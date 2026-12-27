@@ -27,7 +27,7 @@ export function WorkerNav({
       aria-label={locale === "ar" ? "التنقل الرئيسي" : "Primary navigation"}
       className={`wk-nav ${
         embedded
-          ? "relative z-20 mt-4 rounded-xl border border-line"
+          ? "relative z-10 mb-3 rounded-xl border border-line"
           : "fixed inset-x-0 bottom-0 z-40 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_18px_rgba(0,0,0,0.16)]"
       }`}
     >

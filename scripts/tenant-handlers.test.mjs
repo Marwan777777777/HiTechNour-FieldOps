@@ -279,6 +279,50 @@ test("FieldOps tenant boundaries", async (t) => {
       /ALREADY_REVIEWED|ALREADY_APPROVED/,
     );
   });
+  await t.test("approving a missed check-out closes the live shift and clears pending review", async () => {
+    const opened = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const closed = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    await sql`insert into checkins (
+      user_id, site_id, type, client_event_id, device_id, lat, lng, distance_meters, status, actual_time
+    ) values (
+      'htn_admin', 1, 'check_in', 'admin-open-shift', 'admin-phone', 30.05, 31.33, 10, 'inside', ${opened}
+    )`;
+    await sql`insert into attendance_requests (
+      user_id, site_id, type, attempted_at, advisory_state, reason, device_id, client_event_id,
+      status, request_kind
+    ) values (
+      'htn_admin', 1, 'check_out', ${closed}, 'missed_punch', '', 'admin-phone', 'admin-missed-out',
+      'pending', 'missed_punch'
+    )`;
+    const before = await h.refreshHome(a);
+    assert.equal(before.isCheckedIn, true);
+    assert.equal(before.pendingRequests.some((row) => row.request_kind === "missed_punch" && row.type === "check_out"), true);
+    const pending = before.pendingRequests.find((row) => row.request_kind === "missed_punch");
+    await h.reviewAttendanceRequest(a, { requestId: pending.id, decision: "approve" });
+    const after = await h.refreshHome(a);
+    assert.equal(after.isCheckedIn, false);
+    assert.equal(after.pendingRequests.length, 0);
+    assert.equal(after.timeline.some((row) => row.type === "check_out"), true);
+    const lateAt = new Date(Date.now() - 30 * 60 * 1000);
+    const late = await h.syncAttendance(a, {
+      userId: a,
+      tenantId: 1,
+      kind: "missed_punch",
+      payload: {
+        siteId: 1,
+        type: "check_out",
+        cairoDate: after.today,
+        cairoTime: new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+        }).format(lateAt),
+        reason: "",
+        deviceId: "admin-phone",
+        clientEventId: "admin-late-out",
+      },
+    });
+    assert.equal(late.outcome, "rejected");
+    assert.equal(late.code, "NOT_CHECKED_IN");
+  });
   await t.test("account lifecycle checks the target before touching identity tables", async () => {
     const created = await h.createWorker(b, {
       username: "synthetic",

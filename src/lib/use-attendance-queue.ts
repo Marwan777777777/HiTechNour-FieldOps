@@ -194,6 +194,15 @@ export function useAttendanceQueue(
     try {
       await queue.acknowledge(owner, item.receipt.clientEventId);
       channel.current?.postMessage("settled");
+      try {
+        const updated = await bounded(refreshHome());
+        if (updated.me.user_id === userId && updated.me.tenant_id === tenantId) {
+          onHome(updated);
+          qc.setQueryData(["htn-home"], updated);
+        }
+      } catch {
+        setRefreshFailed(true);
+      }
       retry();
     } catch {
       setStorageError(true);
