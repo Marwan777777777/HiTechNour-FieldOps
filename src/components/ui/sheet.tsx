@@ -39,7 +39,7 @@ export function Sheet({
             <Dialog.Close asChild>
               <button
                 type="button"
-                aria-label="Close"
+                aria-label={typeof document !== "undefined" && document.documentElement.lang === "ar" ? "إغلاق" : "Close"}
                 className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted hover:text-fg"
               >
                 <X className="size-4" />
