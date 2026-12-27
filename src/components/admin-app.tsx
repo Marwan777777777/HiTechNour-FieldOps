@@ -214,7 +214,7 @@ export function AdminApp({
   const [moreOpen, setMoreOpen] = useState(false);
   const viewOnly = home.me.role === "ceo";
   const moreTabs = ALL_NAV_ITEMS.filter((item) => !MOBILE_PRIMARY.includes(item.id) && !(viewOnly && item.id === "field"));
-  const fieldDeskTabs = ALL_NAV_ITEMS.filter((item) => item.id !== "field" && !(viewOnly && item.id === "field"));
+  const fieldDeskTabs = ALL_NAV_ITEMS.filter((item) => item.id !== "field");
   const activeInMore = moreTabs.some((item) => item.id === tab);
 
   // Live overview metrics for navigation badges (shares query cache with Overview component)
