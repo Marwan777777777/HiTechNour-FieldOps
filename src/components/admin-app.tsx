@@ -1215,17 +1215,6 @@ function Queue({
                         >
                           {t(locale, "rejectRequest")}
                         </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-9 px-3 text-xs"
-                          onClick={() => {
-                            setReviewModalRequest(r);
-                            setAdminNotes("");
-                          }}
-                        >
-                          {t(locale, "approveRequest")}
-                        </Button>
                       </div>
                       )}
                     </div>

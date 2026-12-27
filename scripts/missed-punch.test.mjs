@@ -361,4 +361,18 @@ describe("missed punch requests", () => {
       await pg.close();
     }
   });
+
+  it("keeps Approve on pending review requests and off rejected GPS attempts", () => {
+    const admin = readFileSync(new URL("../src/components/admin-app.tsx", import.meta.url), "utf8");
+    const reviewStart = admin.indexOf("{showReviewRequests && (");
+    const rejectedStart = admin.indexOf("{/* Rejected Punch Attempts Section */}");
+    const flaggedStart = admin.indexOf("{/* Flagged Checkins Section */}");
+    assert.ok(reviewStart >= 0 && rejectedStart > reviewStart && flaggedStart > rejectedStart);
+    const reviewSection = admin.slice(reviewStart, rejectedStart);
+    const rejectedSection = admin.slice(rejectedStart, flaggedStart);
+    assert.match(reviewSection, /approveRequest/);
+    assert.doesNotMatch(rejectedSection, /approveRequest/);
+    const decide = readFileSync(new URL("../src/lib/server/missed-punch.ts", import.meta.url), "utf8");
+    assert.match(decide, /denySelfApproval/);
+  });
 });
