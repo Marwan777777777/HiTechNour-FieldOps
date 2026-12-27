@@ -1148,7 +1148,7 @@ export function Workspace({
                     <span className="block break-words font-semibold text-fg">{x.title}</span>
                     {x.zone || x.due_date ? (
                       <span className="block text-xs text-muted">
-                        {x.zone && <bdi>{x.zone} · </bdi>}
+                        {x.zone && <><bdi>{x.zone}</bdi> · </>}
                         {x.due_date && x.due_date < d.today ? (
                           <span className="font-medium text-warn">{ar ? "متأخر" : "Overdue"} · <bdi>{x.due_date}</bdi></span>
                         ) : x.due_date ? (ar ? "مستحق اليوم" : "Due today") : null}
@@ -1190,7 +1190,7 @@ export function Workspace({
                 <button
                   type="button"
                   onClick={openDailyReport}
-                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-line bg-elevated px-1.5 py-2 text-center transition-colors hover:border-accent active:scale-[0.99]"
+                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl bg-elevated px-1.5 py-2 text-center transition-colors hover:text-accent active:scale-[0.99]"
                 >
                   {reportBadge ? (
                     <span className="absolute top-1 end-1 rounded bg-[var(--wk-action-soft)] px-1 py-0.2 text-[9px] font-bold text-accent">
@@ -1206,7 +1206,7 @@ export function Workspace({
                 <button
                   type="button"
                   onClick={() => start("expense", {}, permittedSite.id)}
-                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-line bg-elevated px-1.5 py-2 text-center transition-colors hover:border-accent active:scale-[0.99]"
+                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl bg-elevated px-1.5 py-2 text-center transition-colors hover:text-accent active:scale-[0.99]"
                 >
                   {hasExpenseLocalDraft ? (
                     <span className="absolute top-1 end-1 rounded bg-[var(--wk-action-soft)] px-1 py-0.2 text-[9px] font-bold text-accent">
@@ -1222,7 +1222,7 @@ export function Workspace({
                 <button
                   type="button"
                   onClick={() => start("block", {}, permittedSite.id)}
-                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl border border-line bg-elevated px-1.5 py-2 text-center transition-colors hover:border-warn active:scale-[0.99]"
+                  className="relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl bg-elevated px-1.5 py-2 text-center transition-colors hover:text-warn active:scale-[0.99]"
                 >
                   {hasBlockLocalDraft ? (
                     <span className="absolute top-1 end-1 rounded bg-[var(--wk-warn-soft)] px-1 py-0.2 text-[9px] font-bold text-warn">
