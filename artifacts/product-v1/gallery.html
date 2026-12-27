@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FieldOps Product Experience V1 — before / after</title>
+  <style>
+    :root { color-scheme: light; font-family: Segoe UI, sans-serif; }
+    body { margin: 0; background: #f4f1ea; color: #1c1915; }
+    header, main { max-width: 1200px; margin: 0 auto; padding: 1.25rem; }
+    h1 { margin: 0 0 .4rem; font-size: 1.4rem; }
+    p { margin: 0; color: #5c564c; }
+    section { margin-top: 1.75rem; }
+    h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
+    .pair { display: grid; gap: .75rem; grid-template-columns: 1fr 1fr; margin-bottom: 1.25rem; background: #fff; border: 1px solid #ddd6c8; border-radius: 12px; padding: .75rem; }
+    .pair.solo { grid-template-columns: 1fr; }
+    figure { margin: 0; }
+    figcaption { font-size: .8rem; color: #5c564c; margin-bottom: .4rem; }
+    img { width: 100%; height: auto; border: 1px solid #e6e0d4; border-radius: 8px; background: #faf8f3; }
+    a { color: inherit; }
+    @media (max-width: 800px) { .pair { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>FieldOps Product Experience V1</h1>
+    <p>Local before/after screenshots. English light and Arabic dark use <code>en</code> and <code>ar</code>. <code>alt</code> files reverse those themes.</p>
+  </header>
+  <main id="gallery"></main>
+  <script>
+    const before = [
+      "desk-ar-boards.png", "desk-ar-projects.png", "desk-ar-queue.png",
+      "desk-en-boards.png", "desk-en-projects.png", "desk-en-queue.png",
+      "mgr-ar-day.png", "mgr-en-day.png", "worker-ar-day.png", "worker-en-day.png"
+    ];
+    const after = [
+      "desk-ar-alt-boards.png", "desk-ar-alt-details.png", "desk-ar-alt-projects.png", "desk-ar-alt-queue.png", "desk-ar-alt-review.png",
+      "desk-ar-boards.png", "desk-ar-details.png", "desk-ar-projects.png", "desk-ar-queue.png", "desk-ar-review.png",
+      "desk-en-alt-boards.png", "desk-en-alt-details.png", "desk-en-alt-projects.png", "desk-en-alt-queue.png", "desk-en-alt-review.png",
+      "desk-en-boards.png", "desk-en-details.png", "desk-en-projects.png", "desk-en-queue.png", "desk-en-review.png",
+      "mgr-ar-alt-attention.png", "mgr-ar-alt-day.png", "mgr-ar-alt-team.png", "mgr-ar-attention.png", "mgr-ar-day.png", "mgr-ar-team.png",
+      "mgr-en-alt-attention.png", "mgr-en-alt-day.png", "mgr-en-alt-team.png", "mgr-en-attention.png", "mgr-en-day.png", "mgr-en-team.png",
+      "worker-ar-alt-day.png", "worker-ar-alt-missed.png", "worker-ar-alt-pending.png", "worker-ar-day.png", "worker-ar-missed.png", "worker-ar-pending.png",
+      "worker-en-alt-day.png", "worker-en-alt-missed.png", "worker-en-alt-pending.png", "worker-en-day.png", "worker-en-missed.png", "worker-en-pending.png"
+    ];
+    const beforeSet = new Set(before);
+    const groups = [
+      ["Desk", after.filter((name) => name.startsWith("desk-"))],
+      ["Manager", after.filter((name) => name.startsWith("mgr-"))],
+      ["Worker", after.filter((name) => name.startsWith("worker-"))]
+    ];
+    const main = document.getElementById("gallery");
+    for (const [title, names] of groups) {
+      const section = document.createElement("section");
+      section.innerHTML = "<h2>" + title + "</h2>";
+      for (const name of names) {
+        const pair = document.createElement("div");
+        const hasBefore = beforeSet.has(name);
+        pair.className = hasBefore ? "pair" : "pair solo";
+        const afterFig = '<figure><figcaption>After · <a href="after/' + name + '">' + name + '</a></figcaption><a href="after/' + name + '"><img src="after/' + name + '" alt="After ' + name + '"></a></figure>';
+        if (hasBefore) {
+          pair.innerHTML = '<figure><figcaption>Before · <a href="before/' + name + '">' + name + '</a></figcaption><a href="before/' + name + '"><img src="before/' + name + '" alt="Before ' + name + '"></a></figure>' + afterFig;
+        } else {
+          pair.innerHTML = afterFig;
+        }
+        section.appendChild(pair);
+      }
+      main.appendChild(section);
+    }
+  </script>
+</body>
+</html>
