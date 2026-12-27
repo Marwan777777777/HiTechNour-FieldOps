@@ -253,6 +253,32 @@ test("FieldOps tenant boundaries", async (t) => {
     await h.reverseManualAttendance(b, reversal);
     assert.equal((await sql`select id from manual_attendance_audit where tenant_id=2`).length, 2);
   });
+  await t.test("admins can approve a visible rejected GPS attempt", async () => {
+    await sql`insert into attendance_requests (
+      user_id, site_id, type, attempted_at, advisory_state, reason, device_id, client_event_id,
+      status, request_kind, lat, lng, accuracy_meters, distance_meters
+    ) values (
+      'htn_eng', 1, 'check_in', '2026-03-10T06:05:00.000Z', 'outside', 'GPS rejected: outside radius',
+      'phone', 'rej-htn-approve', 'rejected', 'rejected_punch', 30.1, 31.4, 12, 420
+    )`;
+    const listed = await h.listAttendanceRequests(a, { status: "rejected", requestKind: "rejected_punch" });
+    const rejected = listed.rows.find((row) => row.reason === "GPS rejected: outside radius");
+    assert.ok(rejected);
+    assert.equal(rejected.status, "rejected");
+    const approved = await h.reviewAttendanceRequest(a, { requestId: rejected.id, decision: "approve" });
+    assert.equal(approved.status, "approved");
+    const [row] = await sql`select status, reviewed_by from attendance_requests where id = ${rejected.id}`;
+    assert.equal(row.status, "approved");
+    assert.equal(row.reviewed_by, a);
+    const [punch] = await sql`select user_id, type, is_manual from checkins where id = ${approved.checkinId}`;
+    assert.equal(punch.user_id, "htn_eng");
+    assert.equal(punch.type, "check_in");
+    assert.equal(punch.is_manual, true);
+    await assert.rejects(
+      h.reviewAttendanceRequest(a, { requestId: rejected.id, decision: "approve" }),
+      /ALREADY_REVIEWED|ALREADY_APPROVED/,
+    );
+  });
   await t.test("account lifecycle checks the target before touching identity tables", async () => {
     const created = await h.createWorker(b, {
       username: "synthetic",

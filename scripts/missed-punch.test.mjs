@@ -363,7 +363,7 @@ describe("missed punch requests", () => {
     }
   });
 
-  it("keeps Approve on pending review requests and off rejected GPS attempts", () => {
+  it("keeps Approve on pending review requests and rejected GPS attempts", () => {
     const admin = readFileSync(new URL("../src/components/admin-app.tsx", import.meta.url), "utf8");
     const reviewStart = admin.indexOf("{showReviewRequests && (");
     const rejectedStart = admin.indexOf("{/* Rejected Punch Attempts Section */}");
@@ -372,11 +372,13 @@ describe("missed punch requests", () => {
     const reviewSection = admin.slice(reviewStart, rejectedStart);
     const rejectedSection = admin.slice(rejectedStart, flaggedStart);
     assert.match(reviewSection, /approveRequest/);
-    assert.doesNotMatch(rejectedSection, /approveRequest/);
+    assert.match(rejectedSection, /approveRequest/);
+    assert.match(rejectedSection, /rejectedBecause/);
     const decide = readFileSync(new URL("../src/lib/server/missed-punch.ts", import.meta.url), "utf8");
     assert.doesNotMatch(decide, /denySelfApproval/);
     const review = readFileSync(new URL("../src/lib/server/admin.ts", import.meta.url), "utf8");
     const reviewFn = review.slice(review.indexOf("export async function executeReviewAttendanceRequest"));
     assert.doesNotMatch(reviewFn.slice(0, reviewFn.indexOf("export const reviewAttendanceRequest")), /denySelfApproval/);
+    assert.doesNotMatch(reviewFn.slice(0, reviewFn.indexOf("export const reviewAttendanceRequest")), /Only review requests can be reviewed by admin/);
   });
 });

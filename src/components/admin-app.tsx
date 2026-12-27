@@ -1190,8 +1190,9 @@ function Queue({
                           <span>·</span>
                           <span>{t(locale, "accuracy")}: {r.accuracy_meters != null ? `±${Math.round(r.accuracy_meters)}m` : "—"}</span>
                         </div>
-                        <p className="text-xs text-rose-600 dark:text-rose-400 font-mono text-[11px]">
-                          {r.reason}
+                        <p className="text-xs text-rose-600 dark:text-rose-400">
+                          <span className="font-semibold">{t(locale, "rejectedBecause")}: </span>
+                          <span className="break-words">{r.reason}</span>
                         </p>
                       </div>
 
@@ -1214,6 +1215,17 @@ function Queue({
                           }}
                         >
                           {t(locale, "rejectRequest")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-9 px-3 text-xs"
+                          onClick={() => {
+                            setReviewModalRequest(r);
+                            setAdminNotes("");
+                          }}
+                        >
+                          {t(locale, "approveRequest")}
                         </Button>
                       </div>
                       )}

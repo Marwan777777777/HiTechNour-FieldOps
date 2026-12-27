@@ -1563,10 +1563,17 @@ export async function executeReviewAttendanceRequest(
     if (req.request_kind === "missed_punch") {
       return executeDecideMissedPunch(tx as unknown as Sql, adminUserId, data);
     }
-    if (req.request_kind && req.request_kind !== "review_request") {
-      throw new Error("INVALID_REQUEST_KIND: Only review requests can be reviewed by admin.");
+    const rejectedPunch = req.request_kind === "rejected_punch";
+    if (req.request_kind && req.request_kind !== "review_request" && !rejectedPunch) {
+      throw new Error("INVALID_REQUEST_KIND: Only review requests and rejected GPS attempts can be reviewed by admin.");
     }
-    if (req.status !== "pending") throw new Error("ALREADY_REVIEWED: This request has already been processed.");
+    if (rejectedPunch) {
+      if (data.decision !== "approve" || req.status !== "rejected") {
+        throw new Error("ALREADY_REVIEWED: This request has already been processed.");
+      }
+    } else if (req.status !== "pending") {
+      throw new Error("ALREADY_REVIEWED: This request has already been processed.");
+    }
 
     if (data.decision === "reject") {
       await tx`
