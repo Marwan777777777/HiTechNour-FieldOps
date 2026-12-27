@@ -493,9 +493,6 @@ describe("Phase 2.2.1: Attendance Reliability & Admin Manual Attendance", () => 
       }
 
       const reason = (data.reason ?? "").trim();
-      if (reason.length < 5) {
-        throw new Error("A specific operational reason (at least 5 characters) is required.");
-      }
       const at = new Date(data.actualTime);
       const atMs = at.getTime();
       if (Number.isNaN(atMs)) throw new Error("Invalid actual attendance timestamp.");
@@ -606,7 +603,6 @@ describe("Phase 2.2.1: Attendance Reliability & Admin Manual Attendance", () => 
         throw new Error("FORBIDDEN: Admin access required.");
       }
       const reason = (data.reason ?? "").trim();
-      if (reason.length < 5) throw new Error("A specific reason for reversal (at least 5 characters) is required.");
 
       return pg.transaction(async (tx) => {
         const rows = await tx.query("select * from checkins where id = $1 for update", [data.checkinId]);

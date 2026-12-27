@@ -2104,10 +2104,6 @@ function Attendance({ locale, viewOnly }: { locale: Locale; viewOnly: boolean })
   const handleManualSubmit = async () => {
     if (!manualUserId || !manualSiteId || !manualDate || !manualTime) return;
     const reason = manualReason.trim();
-    if (reason.length < 5) {
-      toast.error(t(locale, "reviewReasonRequired"));
-      return;
-    }
     const actualIso = cairoToIso(manualDate, manualTime);
     setManualSubmitting(true);
     try {
@@ -2136,10 +2132,6 @@ function Attendance({ locale, viewOnly }: { locale: Locale; viewOnly: boolean })
   const handleReversalSubmit = async () => {
     if (!reversalPunch) return;
     const reason = reversalReason.trim();
-    if (reason.length < 5) {
-      toast.error(t(locale, "reviewReasonRequired"));
-      return;
-    }
     setReversalSubmitting(true);
     try {
       await reverseManualAttendance({
@@ -2736,7 +2728,7 @@ function Attendance({ locale, viewOnly }: { locale: Locale; viewOnly: boolean })
 
               <div className="grid gap-1">
                 <label htmlFor="manual-reason" className="font-medium text-fg">
-                  {t(locale, "reasonForRequest")}
+                  {t(locale, "reasonForRequest")} {locale === "ar" ? "(اختياري)" : "(optional)"}
                 </label>
                 <textarea
                   id="manual-reason"
@@ -2754,7 +2746,7 @@ function Attendance({ locale, viewOnly }: { locale: Locale; viewOnly: boolean })
                 </Button>
                 <Button
                   className="flex-1 text-xs"
-                  disabled={!manualUserId || !manualSiteId || !manualDate || !manualTime || manualReason.trim().length < 5}
+                  disabled={!manualUserId || !manualSiteId || !manualDate || !manualTime}
                   onClick={() => setManualStep("confirm")}
                 >
                   {t(locale, "continue")}
@@ -2849,7 +2841,7 @@ function Attendance({ locale, viewOnly }: { locale: Locale; viewOnly: boolean })
 
             <div className="grid gap-1">
               <label htmlFor="reversal-reason" className="font-medium text-fg">
-                {t(locale, "reversalReasonPrompt")}
+                {t(locale, "reversalReasonPrompt")} {locale === "ar" ? "(اختياري)" : "(optional)"}
               </label>
               <textarea
                 id="reversal-reason"
@@ -2874,7 +2866,7 @@ function Attendance({ locale, viewOnly }: { locale: Locale; viewOnly: boolean })
                 variant="danger"
                 className="flex-1 text-xs"
                 onClick={handleReversalSubmit}
-                disabled={reversalSubmitting || reversalReason.trim().length < 5}
+                disabled={reversalSubmitting}
               >
                 {reversalSubmitting ? t(locale, "submitting") : t(locale, "reversePunch")}
               </Button>

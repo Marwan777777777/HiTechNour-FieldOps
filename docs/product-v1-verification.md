@@ -10,6 +10,7 @@ Local checkout notes for continuing from GitHub. No production data, secrets, or
 - Rejected GPS attempts stay visible, show the rejection reason, and can be approved: `81af4da`.
 - Live shift refresh after approval, dismiss, and reload: `c02de51`.
 - Field Tasks no longer stacks worker tabs with the admin mobile bar: `f70e897`.
+- GPS review, manual entry, and reversal reasons are optional, matching the missed-punch form.
 
 ## Screenshots
 

@@ -237,6 +237,13 @@ test("FieldOps tenant boundaries", async (t) => {
       /SITE_NOT_FOUND/,
     );
     const one = await h.submitAttendanceRequest("htn_eng", { ...request, siteId: 1 });
+    const emptyReview = await h.submitAttendanceRequest(worker, {
+      ...request,
+      siteId: 501,
+      reason: "",
+      clientEventId: "empty-review",
+    });
+    assert.ok(emptyReview.id);
     const two = await h.submitAttendanceRequest(worker, { ...request, siteId: 501 });
     assert.notEqual(one.id, two.id);
     assert.equal(
@@ -248,7 +255,7 @@ test("FieldOps tenant boundaries", async (t) => {
     await h.reviewAttendanceRequest(b, approval);
     const [audit] = await sql`select tenant_id,checkin_id from manual_attendance_audit`;
     assert.equal(audit.tenant_id, 2);
-    const reversal = { checkinId: audit.checkin_id, reason: "Synthetic correction" };
+    const reversal = { checkinId: audit.checkin_id, reason: "" };
     await assert.rejects(h.reverseManualAttendance(a, reversal), /PUNCH_NOT_FOUND/);
     await h.reverseManualAttendance(b, reversal);
     assert.equal((await sql`select id from manual_attendance_audit where tenant_id=2`).length, 2);

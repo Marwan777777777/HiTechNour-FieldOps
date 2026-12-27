@@ -76,9 +76,6 @@ export async function executeSubmitAttendanceRequest(
 ) {
   const sql = ensureSql(sqlOrDb);
   const reason = (data.reason ?? "").trim();
-  if (reason.length < 5) {
-    throw new Error("A specific explanation (at least 5 characters) is required.");
-  }
   const me = await profileOf(userId, sql);
   if (!me || !me.active) throw new Error("ACCOUNT_PENDING");
 

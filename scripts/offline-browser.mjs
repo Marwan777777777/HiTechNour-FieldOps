@@ -50,7 +50,7 @@ try {
   await first.reload();
   assert.equal(await first.evaluate(() => !!navigator.serviceWorker.controller), true);
   assert.deepEqual(await first.evaluate(async () => (await caches.keys()).sort()), [
-    "htn-shell-v4",
+    "htn-shell-v5",
     "other-app",
   ]);
   const second = await context.newPage();

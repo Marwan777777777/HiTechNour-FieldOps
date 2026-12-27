@@ -634,10 +634,6 @@ function HomeTab({
   const handleReviewSubmit = async (autoReason?: string) => {
     if (!site || queue.blocked || submittingReview || punch.isPending) return;
     const reason = autoReason ?? reviewReason.trim();
-    if (reason.length < 5) {
-      toast.error(t(locale, "reviewReasonRequired"));
-      return;
-    }
     setSubmittingReview(true);
     try {
       const eventId = clientEventId();
@@ -915,7 +911,7 @@ function HomeTab({
 
           <div className="grid gap-1">
             <label htmlFor="review-reason" className="font-medium text-fg">
-              {t(locale, "reasonForRequest")}
+              {t(locale, "reasonForRequest")} {locale === "ar" ? "(اختياري)" : "(optional)"}
             </label>
             <textarea
               id="review-reason"
@@ -941,7 +937,7 @@ function HomeTab({
               type="button"
               className="flex-1 text-xs"
               onClick={() => void handleReviewSubmit()}
-              disabled={queue.blocked || submittingReview || reviewReason.trim().length < 5}
+              disabled={queue.blocked || submittingReview}
             >
               {submittingReview ? t(locale, "submitting") : t(locale, "submitReviewRequest")}
             </Button>

@@ -83,6 +83,19 @@ describe("missed punch requests", () => {
       assert.doesNotMatch(copy, /missedPunchReasonPlaceholder: "وضح سبب تفويت التسجيل \(٥ أحرف على الأقل\)/);
       const worker = readFileSync(new URL("../src/components/worker-app.tsx", import.meta.url), "utf8");
       assert.match(worker, /MissedPunchSheet/);
+      assert.doesNotMatch(worker, /reviewReason\.trim\(\)\.length < 5/);
+      assert.doesNotMatch(worker, /reason\.length < 5/);
+      const reviewServer = readFileSync(new URL("../src/lib/server/attendance-request.ts", import.meta.url), "utf8");
+      assert.doesNotMatch(reviewServer, /reason\.length < 5/);
+      const admin = readFileSync(new URL("../src/components/admin-app.tsx", import.meta.url), "utf8");
+      assert.doesNotMatch(admin, /manualReason\.trim\(\)\.length < 5/);
+      assert.doesNotMatch(admin, /reversalReason\.trim\(\)\.length < 5/);
+      const adminServer = readFileSync(new URL("../src/lib/server/admin.ts", import.meta.url), "utf8");
+      assert.doesNotMatch(adminServer, /reason\.length < 5/);
+      assert.doesNotMatch(copy, /manualPunchReasonPlaceholder: "Mandatory operational reason for manual entry \(min 5 chars\)/);
+      assert.doesNotMatch(copy, /manualPunchReasonPlaceholder: "سبب إدخال الحضور اليدوي إلزامي \(٥ أحرف على الأقل\)/);
+      assert.doesNotMatch(copy, /reversalReasonPlaceholder: "Mandatory reason for reversal/);
+      assert.doesNotMatch(copy, /reversalReasonPlaceholder: "سبب إلغاء التسجيل إلزامي/);
     } finally {
       await pg.close();
     }

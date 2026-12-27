@@ -1,6 +1,6 @@
 // Never cache personalized HTML, auth, API or server-function responses.
-const SHELL = "htn-shell-v4";
-const ASSETS = "htn-assets-v3";
+const SHELL = "htn-shell-v5";
+const ASSETS = "htn-assets-v4";
 const OFFLINE = "/offline.html";
 
 self.addEventListener("install", (event) => {

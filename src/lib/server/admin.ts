@@ -1237,9 +1237,6 @@ export async function executeCreateManualAttendance(
   },
 ) {
   const reason = (data.reason ?? "").trim();
-  if (reason.length < 5) {
-    throw new Error("A specific operational reason (at least 5 characters) is required.");
-  }
   const at = new Date(data.actualTime);
   const atMs = at.getTime();
   if (Number.isNaN(atMs)) {
@@ -1406,9 +1403,6 @@ export async function executeReverseManualAttendance(
   data: { checkinId: number; reason: string },
 ) {
   const reason = (data.reason ?? "").trim();
-  if (reason.length < 5) {
-    throw new Error("A specific reason for reversal (at least 5 characters) is required.");
-  }
 
   const run = async (tx: Parameters<Parameters<typeof withTransaction>[0]>[0]) => {
     const tenantId = await adminTenant(tx, adminUserId);
