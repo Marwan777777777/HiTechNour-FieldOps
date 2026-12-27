@@ -17,15 +17,7 @@ import {
 } from "@/lib/server/org-structure";
 import { createGrant, listGrants, listScopedAssignments, revokeGrant } from "@/lib/server/grants";
 import { listAuditEvents, listDelegations, listModules, setModuleEnabled } from "@/lib/server/platform";
-import {
-  approveQuotationRevision,
-  convertQuotationToProject,
-  createCustomer,
-  createProject,
-  createQuotationRevision,
-  linkProjectSite,
-  listProjects,
-} from "@/lib/server/projects";
+import { ProjectWorkspace, columnLabel } from "./project-workspace";
 import {
   contractAccess,
   createContractCase,
@@ -51,16 +43,7 @@ import {
   searchKnowledge,
 } from "@/lib/server/knowledge";
 import { cairoDate } from "@/lib/geo";
-import { createBoard, createBoardTask, getBoard, listBoards, moveBoardTask } from "@/lib/server/boards";
-import { listWorkers } from "@/lib/server/admin";
-import { isFieldRole } from "@/lib/server/types";
-
-function columnLabel(locale: Locale, name: string) {
-  if (name === "To do") return t(locale, "columnTodo");
-  if (name === "In progress") return t(locale, "inProgress");
-  if (name === "Done") return t(locale, "columnDone");
-  return name;
-}
+import { getBoard, listBoards, moveBoardTask } from "@/lib/server/boards";
 
 function fail(e: unknown) {
   toast.error(e instanceof Error ? e.message : "Failed");
@@ -208,56 +191,8 @@ export function AccessDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boo
   );
 }
 
-export function ProjectDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
-  const qc = useQueryClient();
-  const data = useQuery({ queryKey: ["projects"], queryFn: () => listProjects() });
-  const [customer, setCustomer] = useState("");
-  const [project, setProject] = useState("");
-  const [quote, setQuote] = useState("");
-  const refresh = () => qc.invalidateQueries({ queryKey: ["projects"] });
-  if (!data.data) return <p className="text-sm text-muted">{t(locale, "loading")}</p>;
-  return (
-    <div className="grid gap-4">
-      <Panel>
-        <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "customers")}</h2>
-        {!viewOnly ? (
-          <div className="mb-3 flex flex-wrap gap-2">
-            <input className="h-11 min-w-40 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm" value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder={t(locale, "customerName")} />
-            <Button className="min-h-11" onClick={() => createCustomer({ data: { name: customer } }).then(() => { setCustomer(""); refresh(); }).catch(fail)}>{t(locale, "add")}</Button>
-          </div>
-        ) : null}
-        <ul className="grid gap-1 text-sm">{data.data.customers.map((c) => <li key={c.id}>{c.name}</li>)}</ul>
-      </Panel>
-      <Panel>
-        <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "projects")}</h2>
-        {!viewOnly ? (
-          <div className="mb-3 grid gap-2">
-            <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={project} onChange={(e) => setProject(e.target.value)} placeholder={t(locale, "projectName")} />
-            <Button className="min-h-11" onClick={() => createProject({ data: { name: project } }).then(() => { setProject(""); refresh(); }).catch(fail)}>{t(locale, "add")}</Button>
-            <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={quote} onChange={(e) => setQuote(e.target.value)} placeholder={t(locale, "revisionCode")} />
-            <Button className="min-h-11" variant="outline" onClick={() => {
-              const customerId = data.data?.customers[0]?.id;
-              if (!customerId) return;
-              createQuotationRevision({ data: { customerId, revisionCode: quote } }).then(refresh).catch(fail);
-            }}>{t(locale, "addQuote")}</Button>
-          </div>
-        ) : null}
-        <ul className="grid gap-2 text-sm">
-          {data.data.quotes.map((q) => (
-            <li key={q.id} className="flex flex-wrap items-center justify-between gap-2">
-              <span>{q.revision_code} · {q.status}</span>
-              {!viewOnly && q.status === "draft" ? <Button className="min-h-11" variant="outline" onClick={() => approveQuotationRevision({ data: { quotationId: q.id } }).then(refresh).catch(fail)}>{t(locale, "approve")}</Button> : null}
-              {!viewOnly && q.status === "approved" ? <Button className="min-h-11" onClick={() => convertQuotationToProject({ data: { quotationId: q.id, name: q.revision_code } }).then(refresh).catch(fail)}>{t(locale, "convertProject")}</Button> : null}
-            </li>
-          ))}
-        </ul>
-        <ul className="mt-3 grid gap-1 text-sm">{data.data.projects.map((p) => <li key={p.id}>{p.name} · {p.status}</li>)}</ul>
-        {!viewOnly && data.data.projects[0] ? (
-          <Button className="mt-3 min-h-11" variant="outline" onClick={() => linkProjectSite({ data: { projectId: data.data!.projects[0].id, siteId: 1 } }).then(refresh).catch(fail)}>{t(locale, "linkSite")}</Button>
-        ) : null}
-      </Panel>
-    </div>
-  );
+export function ProjectDesk(props: { locale: Locale; viewOnly: boolean }) {
+  return <ProjectWorkspace {...props} />;
 }
 
 export function ContractDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
@@ -599,119 +534,8 @@ export function PlatformDesk({ locale, viewOnly }: { locale: Locale; viewOnly: b
   );
 }
 
-export function BoardDesk({ locale, viewOnly }: { locale: Locale; viewOnly: boolean }) {
-  const qc = useQueryClient();
-  const boards = useQuery({ queryKey: ["boards"], queryFn: () => listBoards() });
-  const [name, setName] = useState("");
-  const [selected, setSelected] = useState<number | null>(null);
-  const [title, setTitle] = useState("");
-  const [assignee, setAssignee] = useState("");
-  const workers = useQuery({
-    queryKey: ["htn-workers", "boards"],
-    queryFn: () => listWorkers({ data: { pageSize: 500, includeInactive: false } }),
-  });
-  const board = useQuery({
-    queryKey: ["board", selected],
-    queryFn: () => getBoard({ data: { boardId: selected! } }),
-    enabled: selected != null,
-  });
-  const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["boards"] });
-    qc.invalidateQueries({ queryKey: ["board", selected] });
-  };
-  return (
-    <div className="grid gap-4">
-      <Panel>
-        <h2 className="mb-2 text-start text-lg font-semibold">{t(locale, "boards")}</h2>
-        {!viewOnly ? (
-          <div className="mb-3 flex flex-wrap gap-2">
-            <input className="h-11 min-w-40 flex-1 rounded-lg border border-line bg-elevated px-3 text-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder={t(locale, "boardName")} />
-            <Button className="min-h-11" onClick={() => createBoard({ data: { name } }).then((created) => { setName(""); setSelected(created.id); refresh(); }).catch(fail)}>{t(locale, "add")}</Button>
-          </div>
-        ) : null}
-        <ul className="grid gap-2">
-          {(boards.data?.boards ?? []).map((item) => (
-            <li key={item.id}>
-              <button
-                type="button"
-                className={`min-h-11 w-full rounded-lg border px-3 text-start text-sm ${selected === item.id ? "border-primary bg-elevated" : "border-line"}`}
-                onClick={() => setSelected(item.id)}
-              >
-                <span className="font-medium">{item.name}</span>
-                {item.project_name ? (
-                  <span className="mt-0.5 block text-xs text-muted">
-                    {t(locale, "boardProject")}: {item.project_name}
-                  </span>
-                ) : null}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </Panel>
-      {board.data ? (
-        <Panel>
-          <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 className="text-start text-lg font-semibold">{board.data.board.name}</h2>
-              {board.data.board.project_name ? (
-                <p className="text-xs text-muted">
-                  {t(locale, "boardProject")}: {board.data.board.project_name}
-                </p>
-              ) : null}
-            </div>
-            <p className="text-xs text-muted">
-              {board.data.count} {t(locale, "boardTaskCount")}
-            </p>
-          </div>
-          {!viewOnly ? (
-            <div className="mb-3 grid gap-2">
-              <input className="h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(locale, "taskTitle")} />
-              <select className="min-h-11 rounded-lg border border-line bg-elevated px-3 text-sm" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-                <option value="">{t(locale, "none")}</option>
-                {(workers.data?.rows ?? []).filter((row) => isFieldRole(row.role) && row.active).map((row) => (
-                  <option key={row.user_id} value={row.user_id}>{row.full_name}</option>
-                ))}
-              </select>
-              <Button className="min-h-11" onClick={() => createBoardTask({ data: { boardId: board.data!.board.id, title, assigneeId: assignee || null } }).then(() => { setTitle(""); refresh(); }).catch(fail)}>{t(locale, "addTask")}</Button>
-            </div>
-          ) : null}
-          <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2 md:grid md:grid-cols-3 md:overflow-visible">
-            {board.data.columns.map((column) => {
-              const columnTasks = board.data!.tasks.filter((task) => task.column_id === column.id);
-              return (
-                <div key={column.id} className="min-w-[16.5rem] snap-start rounded-lg border border-line p-3 md:min-w-0">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <h3 className="text-start text-sm font-semibold">{columnLabel(locale, column.name)}</h3>
-                    <span className="rounded-full bg-elevated px-2 py-0.5 text-[11px] font-semibold text-muted">{columnTasks.length}</span>
-                  </div>
-                  {columnTasks.length === 0 ? (
-                    <p className="text-xs text-muted">{t(locale, "boardEmptyColumn")}</p>
-                  ) : (
-                    <ul className="grid gap-2">
-                      {columnTasks.map((task) => (
-                        <li key={task.id} className="rounded-md bg-elevated p-2 text-sm">
-                          <p className="font-medium">{task.title}</p>
-                          <p className="text-muted">{task.assignee_name ?? t(locale, "none")}</p>
-                          <p className="mt-1 text-[11px] text-muted">
-                            {[task.priority, task.due_date, task.site_name].filter(Boolean).join(" · ")}
-                          </p>
-                          {!viewOnly ? (
-                            <select className="mt-2 min-h-11 w-full rounded-lg border border-line bg-surface px-2 text-sm" value={task.column_id ?? ""} onChange={(e) => moveBoardTask({ data: { taskId: task.id, columnId: Number(e.target.value) } }).then(refresh).catch(fail)}>
-                              {board.data!.columns.map((option) => <option key={option.id} value={option.id}>{columnLabel(locale, option.name)}</option>)}
-                            </select>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </Panel>
-      ) : null}
-    </div>
-  );
+export function BoardDesk(props: { locale: Locale; viewOnly: boolean }) {
+  return <ProjectWorkspace {...props} allBoards />;
 }
 
 export function WorkerBoards({ locale }: { locale: Locale }) {
