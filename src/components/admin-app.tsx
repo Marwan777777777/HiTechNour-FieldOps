@@ -247,7 +247,7 @@ export function AdminApp({
   const moreBadgeTotal = moreTabs.reduce((acc, item) => acc + (getBadgeCount(item.id) ?? 0), 0);
 
   return (
-    <div className="flex min-h-dvh">
+    <div className="admin-shell flex min-h-dvh bg-bg text-fg">
       {/* Desktop Grouped Sidebar Navigation */}
       <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col overflow-y-auto border-e border-line bg-surface md:flex">
         <nav className="ops-nav flex-1 space-y-4 px-2.5 py-3">
@@ -317,7 +317,7 @@ export function AdminApp({
               ))}
             </div>
             {homeView === "sites"
-              ? <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} viewOnly={viewOnly} manage={()=>setTab("sites")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
+              ? <Dashboard locale={locale} owner={home.me.user_id} attendance={overviewQuery.data} viewOnly={viewOnly} manage={()=>setTab("sites")} onSchedule={()=>setTab("schedule")} open={(site,view)=>{setProject({site,view});setTab("workspace")}}/>
               : <Overview locale={locale} onNavigate={setTab} viewOnly={viewOnly} />}
           </>}
           {tab==="workspace"&&<Workspace locale={locale} owner={home.me.user_id} initial={project.site} view={project.view}/>}

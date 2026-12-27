@@ -197,7 +197,9 @@ describe("missed punch requests", () => {
   it("enforces tenant site, assignment, overnight checkout and duplicate replay", async () => {
     const { pg, sql } = await setupTenants();
     try {
-      const when = cairoYesterday(22, 0);
+      // Use a completed overnight shift regardless of the runner's current Cairo time.
+      const checkoutDay = addCairoDays(cairoDate(), -1);
+      const when = { day: addCairoDays(checkoutDay, -1) };
       await assert.rejects(
         executeSubmitMissedPunch(sql, "htn_eng", {
           siteId: 501,
@@ -234,14 +236,7 @@ describe("missed punch requests", () => {
         clientEventId: "miss-night-in",
       });
       await executeDecideMissedPunch(sql, "acme_admin", { requestId: overnightIn.id, decision: "approve" });
-      const checkoutAt = new Date(Date.now() - 5 * 60 * 1000);
-      const checkoutDay = cairoDate(checkoutAt);
-      const checkoutTime = new Intl.DateTimeFormat("en-GB", {
-        timeZone: "Africa/Cairo",
-        hour: "2-digit",
-        minute: "2-digit",
-        hourCycle: "h23",
-      }).format(checkoutAt);
+      const checkoutTime = "06:00";
       const overnightOut = await executeSubmitMissedPunch(sql, "acme_eng", {
         siteId: 501,
         type: "check_out",

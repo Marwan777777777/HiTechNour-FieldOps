@@ -1,4 +1,5 @@
 import { WorkOrders } from "./worker/task-space";
+import { FieldOverview } from "./field-overview";
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -197,7 +198,29 @@ function Tag({ value, l }: { value: string; l: (k: string) => string }) {
     </span>
   );
 }
-export function Dashboard({
+export function Dashboard(props: Parameters<typeof ProjectPortfolio>[0]) {
+  const [portfolio, setPortfolio] = useState(false);
+  if (portfolio) {
+    return <>
+      <button className="field-back" onClick={() => setPortfolio(false)}>
+        {props.locale === "ar" ? "العودة إلى نظرة عامة" : "Back to field overview"}
+      </button>
+      <ProjectPortfolio {...props} />
+    </>;
+  }
+  return <LiveOverview {...props} projects={() => setPortfolio(true)} />;
+}
+
+function LiveOverview(props: Parameters<typeof ProjectPortfolio>[0] & { projects: () => void }) {
+  const q = useOperations(props.owner);
+  if (!q.data || q.data.userId !== props.owner) return <Load q={q} locale={props.locale} />;
+  return <>
+    {q.isError || q.isPaused ? <Load q={q} locale={props.locale} /> : null}
+    <FieldOverview {...props} data={q.data} label={label(props.locale)} />
+  </>;
+}
+
+function ProjectPortfolio({
   owner,
   locale,
   open,
@@ -209,6 +232,7 @@ export function Dashboard({
   locale: Locale;
   open: (site: number, view: string) => void;
   manage: () => void;
+  onSchedule?: () => void;
   viewOnly?: boolean;
   attendance?: {
     totalWorkers: number;
