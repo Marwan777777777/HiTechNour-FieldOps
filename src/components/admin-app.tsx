@@ -214,6 +214,7 @@ export function AdminApp({
   const [moreOpen, setMoreOpen] = useState(false);
   const viewOnly = home.me.role === "ceo";
   const moreTabs = ALL_NAV_ITEMS.filter((item) => !MOBILE_PRIMARY.includes(item.id) && !(viewOnly && item.id === "field"));
+  const fieldDeskTabs = ALL_NAV_ITEMS.filter((item) => item.id !== "field" && !(viewOnly && item.id === "field"));
   const activeInMore = moreTabs.some((item) => item.id === tab);
 
   // Live overview metrics for navigation badges (shares query cache with Overview component)
@@ -288,9 +289,18 @@ export function AdminApp({
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex-1 overflow-auto p-4 pb-24 md:p-6 md:pb-6">
+        <div className={`flex-1 overflow-auto p-4 md:p-6 md:pb-6 ${tab === "field" ? "pb-4" : "pb-24"}`}>
           {home.me.role === "ceo" ? (
             <p className="mb-4 text-start text-sm text-muted">{t(locale, "ceoViewOnly")}</p>
+          ) : null}
+          {tab === "field" ? (
+            <button
+              type="button"
+              className="mb-3 min-h-11 rounded-lg border border-line px-3 text-sm font-medium text-fg md:hidden"
+              onClick={() => setMoreOpen(true)}
+            >
+              {t(locale, "more")}
+            </button>
           ) : null}
           {tab === "overview" && <>
             <div className="mb-4 flex gap-1 rounded-xl border border-line bg-surface p-1">
@@ -333,7 +343,8 @@ export function AdminApp({
         </div>
       </div>
 
-      {/* Mobile bottom tab bar */}
+      {/* Mobile bottom tab bar. Field keeps the worker tabs only. */}
+      {tab === "field" ? null : (
       <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-bg/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
         <ul className="grid grid-cols-6">
           {ALL_NAV_ITEMS.filter((item) => MOBILE_PRIMARY.includes(item.id)).map((item) => {
@@ -395,11 +406,12 @@ export function AdminApp({
           </li>
         </ul>
       </nav>
+      )}
 
       {/* Mobile More Sheet */}
       <Sheet open={moreOpen} onOpenChange={setMoreOpen} title={t(locale, "moreMenuTitle")}>
         <ul className="grid gap-1">
-          {moreTabs.map((item) => {
+          {(tab === "field" ? fieldDeskTabs : moreTabs).map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
             const badge = getBadgeCount(item.id);
