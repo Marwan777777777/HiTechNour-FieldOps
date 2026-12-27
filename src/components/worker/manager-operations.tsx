@@ -103,7 +103,7 @@ export function ManagerOperations({ open, onOpenChange, today, userId, locale }:
         <>
           <label className="flex items-center gap-2 rounded-xl border border-line px-3 text-muted">
             <Search size={17} aria-hidden />
-            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)}
+            <input type="search" aria-label={ar ? "بحث بالاسم أو الموقع" : "Search by name or site"} value={search} onChange={(event) => setSearch(event.target.value)}
               placeholder={ar ? "بحث بالاسم أو الموقع" : "Search by name or site"}
               className="h-11 min-w-0 flex-1 bg-transparent text-base text-fg" />
           </label>
