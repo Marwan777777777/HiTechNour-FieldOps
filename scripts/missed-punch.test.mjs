@@ -51,6 +51,36 @@ describe("missed punch requests", () => {
     }
   });
 
+  it("accepts an empty missed-punch reason", async () => {
+    const { pg, sql } = await setupTenants();
+    try {
+      const when = cairoYesterday(8, 20);
+      const submitted = await executeSubmitMissedPunch(sql, "htn_eng", {
+        siteId: 1,
+        type: "check_in",
+        cairoDate: when.day,
+        cairoTime: "08:20",
+        reason: "   ",
+        deviceId: "phone-1",
+        clientEventId: "miss-empty-reason",
+        lat: null,
+        lng: null,
+        accuracy: null,
+      });
+      assert.equal(submitted.status, "pending");
+      const row = (await sql`select reason, status, request_kind from attendance_requests where id = ${submitted.id}`)[0];
+      assert.equal(row.reason, "");
+      assert.equal(row.status, "pending");
+      assert.equal(row.request_kind, "missed_punch");
+      const sheet = readFileSync(new URL("../src/components/worker/missed-punch-sheet.tsx", import.meta.url), "utf8");
+      assert.doesNotMatch(sheet, /reason\.trim\(\)\.length < 5/);
+      const server = readFileSync(new URL("../src/lib/server/missed-punch.ts", import.meta.url), "utf8");
+      assert.doesNotMatch(server, /reason\.length < 5/);
+    } finally {
+      await pg.close();
+    }
+  });
+
   it("approves once, rejects independently, and blocks self-review, foreign tenant, future time and stale approval", async () => {
     const { pg, sql } = await setupTenants();
     try {

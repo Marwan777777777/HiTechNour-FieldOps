@@ -170,9 +170,6 @@ export async function executeSubmitMissedPunch(
 ) {
   const sql = ensureSql(sqlOrDb);
   const reason = (data.reason ?? "").trim();
-  if (reason.length < 5) {
-    throw new FieldError("BAD_REQUEST", "BAD_REQUEST: A specific explanation (at least 5 characters) is required.");
-  }
   if (data.type !== "check_in" && data.type !== "check_out") {
     throw new FieldError("BAD_REQUEST", "BAD_REQUEST: Choose check-in or check-out.");
   }

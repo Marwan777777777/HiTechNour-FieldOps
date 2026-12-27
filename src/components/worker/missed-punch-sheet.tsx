@@ -53,10 +53,6 @@ export function MissedPunchSheet({
       toast.error(t(locale, "noSitesAvailable"));
       return;
     }
-    if (reason.trim().length < 5) {
-      toast.error(t(locale, "reviewReasonRequired"));
-      return;
-    }
     setSaving(true);
     try {
       const eventId = clientEventId();
@@ -181,7 +177,7 @@ export function MissedPunchSheet({
 
         <div className="grid gap-1">
           <label htmlFor="missed-reason" className="font-medium text-fg">
-            {t(locale, "reasonForRequest")}
+            {t(locale, "reasonForRequest")} {locale === "ar" ? "(اختياري)" : "(optional)"}
           </label>
           <textarea
             id="missed-reason"
@@ -201,7 +197,7 @@ export function MissedPunchSheet({
             type="button"
             className="min-h-11 flex-1"
             onClick={() => void submit()}
-            disabled={queue.blocked || saving || reason.trim().length < 5}
+            disabled={queue.blocked || saving}
           >
             {saving ? t(locale, "submitting") : t(locale, "missedPunchSubmit")}
           </Button>
