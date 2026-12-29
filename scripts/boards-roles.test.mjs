@@ -155,4 +155,27 @@ test("boards, manager and senior roles, and dual-control privilege", async (t) =
       /SELF_APPROVAL/,
     );
   });
+
+  await t.test("designated admin can confirm only other people's admin promotions", async () => {
+    const request = await h.setWorkerRole("htn_admin", { userId: "htn_sen", role: "admin" });
+    const requestId = request.privilegeRequestId;
+    const approve = { requestId, decision: "approved" };
+    const canConfirm = async () =>
+      (await h.listPrivilegeRequests("htn_admin")).rows.find(r => r.id === requestId).canConfirmOwn;
+    assert.equal(await canConfirm(), false);
+    await assert.rejects(h.decidePrivilegeRequest("htn_admin", { ...approve, canConfirmOwn: true }), /SELF_APPROVAL/);
+    await sql`insert into admin_promotion_authority (tenant_id, user_id) values (1, 'htn_admin')`;
+    assert.equal(await canConfirm(), true);
+    await assert.rejects(h.decidePrivilegeRequest("acme_admin", approve), /NOT_FOUND/);
+    await assert.rejects(h.decidePrivilegeRequest("htn_admin", { requestId, decision: "rejected" }), /SELF_APPROVAL/);
+    await h.decidePrivilegeRequest("htn_admin", approve);
+    assert.equal((await sql`select role from profiles where user_id='htn_sen'`)[0].role, "admin");
+    assert.equal((await sql`select reason from audit_events where kind='privilege_decide'
+      and target_id=${String(requestId)} and actor_id='htn_admin'`)[0].reason, "approved_by_designated_admin");
+    await assert.rejects(h.decidePrivilegeRequest("htn_admin", approve), /ALREADY_DECIDED/);
+    const ceo = await h.setWorkerRole("htn_admin", { userId: "htn_mgr", role: "ceo" });
+    await assert.rejects(h.decidePrivilegeRequest("htn_admin", {
+      requestId: ceo.privilegeRequestId, decision: "approved",
+    }), /SELF_APPROVAL/);
+  });
 });
