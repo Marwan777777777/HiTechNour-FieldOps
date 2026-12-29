@@ -1526,7 +1526,7 @@ function PrivilegeQueue({
   actorId: string;
   onDone: () => void;
 }) {
-  const list = useQuery({ queryKey: ["privilege-requests"], queryFn: () => listPrivilegeRequests() });
+  const list = useQuery({ queryKey: ["privilege-requests", actorId], queryFn: () => listPrivilegeRequests() });
   const pending = (list.data?.rows ?? []).filter((row) => row.status === "pending");
   if (pending.length === 0) return null;
   return (
@@ -1535,10 +1535,10 @@ function PrivilegeQueue({
       {pending.map((row) => (
         <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span>{row.full_name} · {t(locale, roleLabel(locale, row.requested_role))}</span>
-          {!viewOnly && row.requested_by !== actorId ? (
+          {!viewOnly && row.target_user_id !== actorId && (row.requested_by !== actorId || row.canConfirmOwn) ? (
             <span className="flex gap-2">
               <Button className="min-h-11" onClick={() => decidePrivilegeRequest({ data: { requestId: row.id, decision: "approved" } }).then(onDone).catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))}>{t(locale, "approve")}</Button>
-              <Button className="min-h-11" variant="outline" onClick={() => decidePrivilegeRequest({ data: { requestId: row.id, decision: "rejected" } }).then(onDone).catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))}>{t(locale, "deny")}</Button>
+              {!row.canConfirmOwn && <Button className="min-h-11" variant="outline" onClick={() => decidePrivilegeRequest({ data: { requestId: row.id, decision: "rejected" } }).then(onDone).catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))}>{t(locale, "deny")}</Button>}
             </span>
           ) : (
             <span className="text-muted">{t(locale, "privilegePending")}</span>
@@ -1700,7 +1700,7 @@ function CreatePerson({ locale, onDone }: { locale: Locale; onDone: () => void }
       },
     }),
     onSuccess: (result) => {
-      toast.success(result.privilegeRequestId ? t(locale, "privilegePending") : t(locale, "created"));
+      toast.success(result.privilegeRequestId ? t(locale, "privilegeReview") : t(locale, "created"));
       setIssuedPassword(result.temporaryPassword);
       setUsername("");
       setFullName("");
@@ -1908,7 +1908,7 @@ function WorkerDetail({
               setSavingRole(true);
               try {
                 const result = await setWorkerRole({ data: { userId: u.user_id, role: nextRole, title: u.title ?? undefined } });
-                toast.success(result.pending ? t(locale, "privilegePending") : t(locale, "saved"));
+                toast.success(result.pending ? t(locale, "privilegeReview") : t(locale, "saved"));
                 onDone();
               } catch (e) {
                 toast.error(e instanceof Error ? e.message : "Failed");
