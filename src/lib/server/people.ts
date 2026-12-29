@@ -203,6 +203,15 @@ export const setWorkerRole = createServerFn({ method: "POST" })
     });
   });
 
+async function hasPromotionAuthority(sql: import("../db").Sql, tenantId: number, userId: string) {
+  const [grant] = await sql`
+    select a.user_id from admin_promotion_authority a
+    join profiles p on p.tenant_id = a.tenant_id and p.user_id = a.user_id
+    where a.tenant_id = ${tenantId} and a.user_id = ${userId}
+      and p.active and p.role = 'admin'`;
+  return !!grant;
+}
+
 export const listPrivilegeRequests = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
@@ -220,7 +229,12 @@ export const listPrivilegeRequests = createServerFn({ method: "GET" })
       join profiles p on p.tenant_id = r.tenant_id and p.user_id = r.target_user_id
       where r.tenant_id = ${context.tenantId}
       order by r.id desc`;
-    return { rows };
+    const authority = await hasPromotionAuthority(sql, context.tenantId, context.userId);
+    return { rows: rows.map(row => ({
+      ...row,
+      canConfirmOwn: authority && row.requested_role === "admin" &&
+        row.requested_by === context.userId && row.target_user_id !== context.userId,
+    })) };
   });
 
 export const decidePrivilegeRequest = createServerFn({ method: "POST" })
@@ -228,6 +242,7 @@ export const decidePrivilegeRequest = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     await requireAdmin(context.userId);
+    if (data.decision !== "approved" && data.decision !== "rejected") throw new Error("INVALID_DECISION");
     return withTransaction(async (sql) => {
       const [request] = await sql<{
         id: number;
@@ -242,9 +257,13 @@ export const decidePrivilegeRequest = createServerFn({ method: "POST" })
         where tenant_id = ${context.tenantId} and id = ${data.requestId} for update`;
       if (!request) throw new Error("NOT_FOUND");
       if (request.status !== "pending") throw new Error("ALREADY_DECIDED");
-      denySelfApproval(context.userId, request.requested_by);
       denySelfApproval(context.userId, request.target_user_id);
       await lockAdminTarget(sql, context.userId, context.tenantId, request.target_user_id);
+      const ownRequest = context.userId === request.requested_by;
+      if (ownRequest && (request.requested_role !== "admin" || data.decision !== "approved" ||
+        !(await hasPromotionAuthority(sql, context.tenantId, context.userId)))) {
+        throw new Error("SELF_APPROVAL");
+      }
       const [current] = await sql<{ role: string; token_version: number; active: boolean }>`
         select role, token_version, active from profiles
         where tenant_id = ${context.tenantId} and user_id = ${request.target_user_id} for update`;
@@ -265,7 +284,8 @@ export const decidePrivilegeRequest = createServerFn({ method: "POST" })
       await sql`update privilege_requests
         set status = ${data.decision}, decided_by = ${context.userId}, decided_at = now()
         where tenant_id = ${context.tenantId} and id = ${request.id}`;
-      await writeAudit(sql, context.tenantId, context.userId, "privilege_decide", "privilege_request", String(request.id), "allowed", data.decision);
+      await writeAudit(sql, context.tenantId, context.userId, "privilege_decide", "privilege_request", String(request.id), "allowed",
+        ownRequest ? "approved_by_designated_admin" : data.decision);
       return { ok: true };
     });
   });
